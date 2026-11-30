@@ -1095,11 +1095,16 @@ impl SetupApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([560.0, 505.0])
+        .with_resizable(false)
+        .with_title(format!("WPing v{} Setup & Updater", APP_VERSION));
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/wping_icon.png")) {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([560.0, 505.0])
-            .with_resizable(false)
-            .with_title(format!("WPing v{} Setup & Updater", APP_VERSION)),
+        viewport,
         ..Default::default()
     };
 

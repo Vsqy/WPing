@@ -3390,11 +3390,16 @@ impl AppState {
 }
 
 fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([920.0, 650.0])
+        .with_min_inner_size([860.0, 560.0])
+        .with_title(APP_WINDOW_TITLE);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/wping_icon.png")) {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([920.0, 650.0])
-            .with_min_inner_size([860.0, 560.0])
-            .with_title(APP_WINDOW_TITLE),
+        viewport,
         ..Default::default()
     };
 
@@ -3470,10 +3475,23 @@ fn main() -> eframe::Result<()> {
             let lang = app.language;
 
             let icon = unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::LoadIconW(
-                    0,
-                    windows_sys::Win32::UI::WindowsAndMessaging::IDI_APPLICATION,
-                )
+                #[link(name = "kernel32")]
+                extern "system" {
+                    fn GetModuleHandleW(lpModuleName: *const u16) -> isize;
+                }
+                let hinst = GetModuleHandleW(std::ptr::null());
+                let custom = windows_sys::Win32::UI::WindowsAndMessaging::LoadIconW(
+                    hinst,
+                    1usize as *const u16,
+                );
+                if custom != 0 {
+                    custom
+                } else {
+                    windows_sys::Win32::UI::WindowsAndMessaging::LoadIconW(
+                        0,
+                        windows_sys::Win32::UI::WindowsAndMessaging::IDI_APPLICATION,
+                    )
+                }
             };
 
             let mut tray = TrayItem::new(APP_WINDOW_TITLE, IconSource::RawIcon(icon))
