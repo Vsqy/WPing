@@ -1213,16 +1213,16 @@ impl eframe::App for AppState {
                     ui.add_space(4.0);
                     if self.is_admin {
                         ui.label(
-                            egui::RichText::new("🛡️ ADMIN")
+                            egui::RichText::new("⚡ ADMIN")
                                 .font(egui::FontId::proportional(11.0))
                                 .color(egui::Color32::from_rgb(0, 255, 140))
                                 .strong(),
                         );
                     } else {
                         let elev_txt = match lang {
-                            Language::Ukrainian => "⚠️ Адмін ↻",
-                            Language::English => "⚠️ Admin ↻",
-                            Language::Russian => "⚠️ Админ ↻",
+                            Language::Ukrainian => "⚠ Адмін ↻",
+                            Language::English => "⚠ Admin ↻",
+                            Language::Russian => "⚠ Админ ↻",
                         };
                         let btn = egui::Button::new(
                             egui::RichText::new(elev_txt)
@@ -1267,21 +1267,21 @@ impl eframe::App for AppState {
                         (AppTab::Dashboard, "🎮 Оптимізатор"),
                         (AppTab::InputFps, "⚡ Інпут, 0.5ms & FPS"),
                         (AppTab::NetworkDns, "🌐 Мережа, DNS & Сервери"),
-                        (AppTab::LocalTweaks, "⚙️ Твіки Windows"),
+                        (AppTab::LocalTweaks, "⚙ Твіки Windows"),
                         (AppTab::Diagnostics, "📊 Діагностика"),
                     ],
                     Language::English => [
                         (AppTab::Dashboard, "🎮 Game Optimizer"),
                         (AppTab::InputFps, "⚡ Input, 0.5ms & FPS"),
                         (AppTab::NetworkDns, "🌐 Network, DNS & Servers"),
-                        (AppTab::LocalTweaks, "⚙️ Windows Tweaks"),
+                        (AppTab::LocalTweaks, "⚙ Windows Tweaks"),
                         (AppTab::Diagnostics, "📊 Diagnostics"),
                     ],
                     Language::Russian => [
                         (AppTab::Dashboard, "🎮 Оптимизатор"),
                         (AppTab::InputFps, "⚡ Инпут, 0.5ms & FPS"),
                         (AppTab::NetworkDns, "🌐 Сеть, DNS и Серверы"),
-                        (AppTab::LocalTweaks, "⚙️ Твики Windows"),
+                        (AppTab::LocalTweaks, "⚙ Твики Windows"),
                         (AppTab::Diagnostics, "📊 Диагностика"),
                     ],
                 };
@@ -1436,9 +1436,9 @@ impl AppState {
                 ui.add_space(2.0);
                 if a.is_virtual {
                     let warn_msg = match lang {
-                        Language::Ukrainian => "⚠️ УВАГА: Обрано віртуальний VPN! Оберіть фізичну карту (Ethernet / Wi-Fi).",
-                        Language::English => "⚠️ WARNING: Virtual VPN selected! Select your physical Ethernet/Wi-Fi adapter.",
-                        Language::Russian => "⚠️ ВНИМАНИЕ: Выбран виртуальный VPN! Выберите физическую карту (Ethernet / Wi-Fi).",
+                        Language::Ukrainian => "⚠ УВАГА: Обрано віртуальний VPN! Оберіть фізичну карту (Ethernet / Wi-Fi).",
+                        Language::English => "⚠ WARNING: Virtual VPN selected! Select your physical Ethernet/Wi-Fi adapter.",
+                        Language::Russian => "⚠ ВНИМАНИЕ: Выбран виртуальный VPN! Выберите физическую карту (Ethernet / Wi-Fi).",
                     };
                     ui.label(egui::RichText::new(warn_msg).font(egui::FontId::proportional(11.0)).color(egui::Color32::from_rgb(255, 170, 0)).strong());
                 } else {
@@ -1461,9 +1461,9 @@ impl AppState {
             ui.horizontal(|ui| {
                 if let Some(game) = &self.detected_game {
                     let active_tag = match lang {
-                        Language::Ukrainian => "🟢 АКТИВНА ГРА:",
-                        Language::English => "🟢 ACTIVE GAME:",
-                        Language::Russian => "🟢 АКТИВНАЯ ИГРА:",
+                        Language::Ukrainian => "● АКТИВНА ГРА:",
+                        Language::English => "● ACTIVE GAME:",
+                        Language::Russian => "● АКТИВНАЯ ИГРА:",
                     };
                     ui.label(egui::RichText::new(active_tag).font(egui::FontId::proportional(13.5)).color(egui::Color32::from_rgb(0, 255, 128)).strong());
                     ui.label(egui::RichText::new(format!("{} (PID: {})", game.name, game.pid)).font(egui::FontId::proportional(13.5)).color(egui::Color32::WHITE).strong());
@@ -1544,9 +1544,9 @@ impl AppState {
 
                             let summary = issues.join(" • ");
                             let lbl = match lang {
-                                Language::Ukrainian => format!("⚠️ Гальма пінгу ({}): {}", self.health.issue_count, summary),
-                                Language::English => format!("⚠️ Ping Bottlenecks ({}): {}", self.health.issue_count, summary),
-                                Language::Russian => format!("⚠️ Тормоза пинга ({}): {}", self.health.issue_count, summary),
+                                Language::Ukrainian => format!("⚠ Гальма пінгу ({}): {}", self.health.issue_count, summary),
+                                Language::English => format!("⚠ Ping Bottlenecks ({}): {}", self.health.issue_count, summary),
+                                Language::Russian => format!("⚠ Тормоза пинга ({}): {}", self.health.issue_count, summary),
                             };
                             ui.label(egui::RichText::new(lbl).font(egui::FontId::proportional(11.5)).color(egui::Color32::from_rgb(255, 190, 90)).strong());
 
@@ -1923,15 +1923,15 @@ impl AppState {
                         let timer_active = self.timer_res_current_100ns <= 6000;
                         let (card_title, status_text) = match lang {
                             Language::Ukrainian => (
-                                "⏱️ Таймер ядра Windows (SetTimerResolution 0.5ms)",
+                                "⏱ Таймер ядра Windows (SetTimerResolution 0.5ms)",
                                 if timer_active { "● 0.500 ms АКТИВНО (2000 Hz)" } else { "○ СТАНДАРТНИЙ ТАЙМЕР (64 Hz)" },
                             ),
                             Language::English => (
-                                "⏱️ Windows Kernel Timer (SetTimerResolution 0.5ms)",
+                                "⏱ Windows Kernel Timer (SetTimerResolution 0.5ms)",
                                 if timer_active { "● 0.500 ms ACTIVE (2000 Hz)" } else { "○ DEFAULT TIMER (64 Hz)" },
                             ),
                             Language::Russian => (
-                                "⏱️ Таймер ядра Windows (SetTimerResolution 0.5ms)",
+                                "⏱ Таймер ядра Windows (SetTimerResolution 0.5ms)",
                                 if timer_active { "● 0.500 ms АКТИВНО (2000 Hz)" } else { "○ СТАНДАРТНЫЙ ТАЙМЕР (64 Hz)" },
                             ),
                         };
@@ -2005,7 +2005,7 @@ impl AppState {
                         let fk_active = self.filterkeys_enabled;
                         let (fk_title, fk_status) = match lang {
                             Language::Ukrainian => (
-                                "⌨️ Клавіатура & Миша (FilterKeys 0 Delay + Raw 1:1)",
+                                "⌨ Клавіатура & Миша (FilterKeys 0 Delay + Raw 1:1)",
                                 if fk_active {
                                     format!("● 0 DELAY АКТИВНО ({}ms / {}ms)", self.filterkeys_delay_ms, self.filterkeys_repeat_ms)
                                 } else {
@@ -2013,7 +2013,7 @@ impl AppState {
                                 },
                             ),
                             Language::English => (
-                                "⌨️ Keyboard & Mouse (FilterKeys 0 Delay + Raw 1:1)",
+                                "⌨ Keyboard & Mouse (FilterKeys 0 Delay + Raw 1:1)",
                                 if fk_active {
                                     format!("● 0 DELAY ACTIVE ({}ms / {}ms)", self.filterkeys_delay_ms, self.filterkeys_repeat_ms)
                                 } else {
@@ -2021,7 +2021,7 @@ impl AppState {
                                 },
                             ),
                             Language::Russian => (
-                                "⌨️ Клавиатура и Мышь (FilterKeys 0 Delay + Raw 1:1)",
+                                "⌨ Клавиатура и Мышь (FilterKeys 0 Delay + Raw 1:1)",
                                 if fk_active {
                                     format!("● 0 DELAY АКТИВНО ({}ms / {}ms)", self.filterkeys_delay_ms, self.filterkeys_repeat_ms)
                                 } else {
@@ -2075,15 +2075,15 @@ impl AppState {
                         ui.horizontal(|ui| {
                             let (m_lbl, m_btn) = match lang {
                                 Language::Ukrainian => (
-                                    if !self.mouse_accel_enabled { "🎯 Миша: 1:1 Raw Aim (Акселерація Вимк ✔)" } else { "⚠️ Акселерація миші: УВІМКНЕНА" },
+                                    if !self.mouse_accel_enabled { "🎯 Миша: 1:1 Raw Aim (Акселерація Вимк ✔)" } else { "⚠ Акселерація миші: УВІМКНЕНА" },
                                     if self.mouse_accel_enabled { "Вимкнути (1:1)" } else { "Увімкнути" },
                                 ),
                                 Language::English => (
-                                    if !self.mouse_accel_enabled { "🎯 Mouse: 1:1 Raw Aim (Accel OFF ✔)" } else { "⚠️ Mouse Accel: ON" },
+                                    if !self.mouse_accel_enabled { "🎯 Mouse: 1:1 Raw Aim (Accel OFF ✔)" } else { "⚠ Mouse Accel: ON" },
                                     if self.mouse_accel_enabled { "Disable (1:1)" } else { "Enable" },
                                 ),
                                 Language::Russian => (
-                                    if !self.mouse_accel_enabled { "🎯 Мышь: 1:1 Raw Aim (Ускорение Выкл ✔)" } else { "⚠️ Ускорение мыши: ВКЛ" },
+                                    if !self.mouse_accel_enabled { "🎯 Мышь: 1:1 Raw Aim (Ускорение Выкл ✔)" } else { "⚠ Ускорение мыши: ВКЛ" },
                                     if self.mouse_accel_enabled { "Отключить (1:1)" } else { "Включить" },
                                 ),
                             };
@@ -2100,9 +2100,9 @@ impl AppState {
                         ui.horizontal(|ui| {
                             ui.text_edit_singleline(&mut self.filterkeys_test_input);
                             let clr_btn = match lang {
-                                Language::Ukrainian => "🧪 Очистити",
-                                Language::English => "🧪 Clear",
-                                Language::Russian => "🧪 Очистить",
+                                Language::Ukrainian => "✦ Очистити",
+                                Language::English => "✦ Clear",
+                                Language::Russian => "✦ Очистить",
                             };
                             if ui.button(clr_btn).clicked() {
                                 self.filterkeys_test_input.clear();
@@ -2145,9 +2145,9 @@ impl AppState {
                         ui.label(egui::RichText::new(ram_text).strong());
 
                         let clean_btn_txt = match lang {
-                            Language::Ukrainian => "🧹 ОЧИСТИТИ RAM ТА STANDBY LIST ЗАРАЗ",
-                            Language::English => "🧹 CLEAN RAM & PURGE STANDBY LIST NOW",
-                            Language::Russian => "🧹 ОЧИСТИТЬ RAM И STANDBY LIST СЕЙЧАС",
+                            Language::Ukrainian => "✦ ОЧИСТИТИ RAM ТА STANDBY LIST ЗАРАЗ",
+                            Language::English => "✦ CLEAN RAM & PURGE STANDBY LIST NOW",
+                            Language::Russian => "✦ ОЧИСТИТЬ RAM И STANDBY LIST СЕЙЧАС",
                         };
                         if ui.add(egui::Button::new(egui::RichText::new(clean_btn_txt).color(egui::Color32::BLACK).strong()).fill(egui::Color32::from_rgb(0, 230, 153))).clicked() {
                             self.trigger_ram_clean();
@@ -2165,9 +2165,9 @@ impl AppState {
                         ui.add_space(4.0);
                         let mut vfx_off = self.win_visual_fx.transparency_disabled && self.win_visual_fx.best_performance_fx;
                         let vfx_lbl = match lang {
-                            Language::Ukrainian => "🪟 Вимкнути прозорість і тіні/анімації Windows (DWM/GPU Offload)",
-                            Language::English => "🪟 Disable Windows Transparency, Shadows & Animations (VisualFX=2)",
-                            Language::Russian => "🪟 Выключить прозрачность, тени и анимации Windows (VisualFX=2)",
+                            Language::Ukrainian => "⚙ Вимкнути прозорість і тіні/анімації Windows (DWM/GPU Offload)",
+                            Language::English => "⚙ Disable Windows Transparency, Shadows & Animations (VisualFX=2)",
+                            Language::Russian => "⚙ Выключить прозрачность, тени и анимации Windows (VisualFX=2)",
                         };
                         if ui.checkbox(&mut vfx_off, vfx_lbl).changed() {
                             match set_windows_visual_fx(vfx_off) {
@@ -2282,18 +2282,18 @@ impl AppState {
                     let reflex_lbl = match (lang, self.fn_diag.reflex_mode) {
                         (Language::Ukrainian, 2) => "ON + BOOST ✔",
                         (Language::Ukrainian, 1) => "ON (без Boost)",
-                        (Language::Ukrainian, _) => "ВИМК ⚠️",
+                        (Language::Ukrainian, _) => "ВИМК ⚠",
                         (Language::English, 2) => "ON + BOOST ✔",
                         (Language::English, 1) => "ON (No Boost)",
-                        (Language::English, _) => "OFF ⚠️",
+                        (Language::English, _) => "OFF ⚠",
                         (Language::Russian, 2) => "ON + BOOST ✔",
                         (Language::Russian, 1) => "ON (без Boost)",
-                        (Language::Russian, _) => "ВЫКЛ ⚠️",
+                        (Language::Russian, _) => "ВЫКЛ ⚠",
                     };
                     let stream_lbl = match lang {
-                        Language::Ukrainian => if self.fn_diag.cosmetic_streaming_disabled { "Вимкнено (без лагів скінів) ✔" } else { "Увімкнено ⚠️" },
-                        Language::English => if self.fn_diag.cosmetic_streaming_disabled { "Disabled (No Skin Lag) ✔" } else { "Enabled ⚠️" },
-                        Language::Russian => if self.fn_diag.cosmetic_streaming_disabled { "Выключен (без лагов скинов) ✔" } else { "Включен ⚠️" },
+                        Language::Ukrainian => if self.fn_diag.cosmetic_streaming_disabled { "Вимкнено (без лагів скінів) ✔" } else { "Увімкнено ⚠" },
+                        Language::English => if self.fn_diag.cosmetic_streaming_disabled { "Disabled (No Skin Lag) ✔" } else { "Enabled ⚠" },
+                        Language::Russian => if self.fn_diag.cosmetic_streaming_disabled { "Выключен (без лагов скинов) ✔" } else { "Включен ⚠" },
                     };
                     let mode_lbl = match self.fn_diag.feature_level.as_str() {
                         "es31" => "Performance (es31)",
@@ -2341,9 +2341,9 @@ impl AppState {
                     // Toggle 1: Render Mode (Performance es31 / DX11 / DX12) + Low Meshes (MeshQuality=0)
                     ui.horizontal(|ui| {
                         let r_lbl = match lang {
-                            Language::Ukrainian => "🖥️ Режим рендерингу:",
-                            Language::English => "🖥️ Rendering Mode:",
-                            Language::Russian => "🖥️ Режим рендеринга:",
+                            Language::Ukrainian => "⚙ Режим рендерингу:",
+                            Language::English => "⚙ Rendering Mode:",
+                            Language::Russian => "⚙ Режим рендеринга:",
                         };
                         ui.label(egui::RichText::new(r_lbl).strong());
                         for &(code, label) in &[
@@ -2372,9 +2372,9 @@ impl AppState {
                         ui.separator();
                         let mut low_mesh = self.fn_diag.mesh_quality_low;
                         let mesh_lbl = match lang {
-                            Language::Ukrainian => "🧱 Низькі меші (MeshQuality=0)",
-                            Language::English => "🧱 Low Meshes (MeshQuality=0)",
-                            Language::Russian => "🧱 Низкие меши (MeshQuality=0)",
+                            Language::Ukrainian => "▪ Низькі меші (MeshQuality=0)",
+                            Language::English => "▪ Low Meshes (MeshQuality=0)",
+                            Language::Russian => "▪ Низкие меши (MeshQuality=0)",
                         };
                         if ui.checkbox(&mut low_mesh, mesh_lbl).changed() {
                             match set_fortnite_mesh_quality(low_mesh) {
@@ -2495,9 +2495,9 @@ impl AppState {
                 ui.set_width(874.0);
                 ui.horizontal(|ui| {
                     let pot_hdr = match lang {
-                        Language::Ukrainian => "🥔 POTATO MODE (Опція NVIDIA Profile Inspector — не вмикається сама при бусті)",
-                        Language::English => "🥔 POTATO MODE (Optional NVIDIA Profile Inspector Toggle — Manual Only)",
-                        Language::Russian => "🥔 POTATO MODE (Опция NVIDIA Profile Inspector — не включается сама при бусте)",
+                        Language::Ukrainian => "◆ POTATO MODE (Опція NVIDIA Profile Inspector — не вмикається сама при бусті)",
+                        Language::English => "◆ POTATO MODE (Optional NVIDIA Profile Inspector Toggle — Manual Only)",
+                        Language::Russian => "◆ POTATO MODE (Опция NVIDIA Profile Inspector — не включается сама при бусте)",
                     };
                     ui.label(egui::RichText::new(pot_hdr).font(egui::FontId::proportional(14.0)).color(egui::Color32::from_rgb(255, 190, 40)).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2577,9 +2577,9 @@ impl AppState {
                     ui.horizontal(|ui| {
                         let mut pot_on = self.nv_potato.potato_active;
                         let pot_chk_lbl = match lang {
-                            Language::Ukrainian => "🥔 Potato Mode (NVIDIA DRS)",
-                            Language::English => "🥔 Potato Mode (NVIDIA DRS)",
-                            Language::Russian => "🥔 Potato Mode (NVIDIA DRS)",
+                            Language::Ukrainian => "◆ Potato Mode (NVIDIA DRS)",
+                            Language::English => "◆ Potato Mode (NVIDIA DRS)",
+                            Language::Russian => "◆ Potato Mode (NVIDIA DRS)",
                         };
                         if ui.checkbox(&mut pot_on, egui::RichText::new(pot_chk_lbl).strong()).changed() {
                             let res = if pot_on {
@@ -2600,17 +2600,17 @@ impl AppState {
                             Language::Ukrainian => if self.nv_potato.potato_active {
                                 "💾 ОНОВИТИ РІВЕНЬ LOD"
                             } else {
-                                "🥔 УВІМКНУТИ POTATO MODE"
+                                "◆ УВІМКНУТИ POTATO MODE"
                             },
                             Language::English => if self.nv_potato.potato_active {
                                 "💾 UPDATE LOD LEVEL"
                             } else {
-                                "🥔 ENABLE POTATO MODE"
+                                "◆ ENABLE POTATO MODE"
                             },
                             Language::Russian => if self.nv_potato.potato_active {
                                 "💾 ОБНОВИТЬ УРОВЕНЬ LOD"
                             } else {
-                                "🥔 ВКЛЮЧИТЬ POTATO MODE"
+                                "◆ ВКЛЮЧИТЬ POTATO MODE"
                             },
                         };
                         if ui.add(egui::Button::new(egui::RichText::new(apply_txt).color(egui::Color32::BLACK).strong()).fill(egui::Color32::from_rgb(255, 190, 40))).clicked() {
@@ -2640,9 +2640,9 @@ impl AppState {
                     });
 
                     let note_txt = match lang {
-                        Language::Ukrainian => "ℹ️ Змінює тільки профіль драйвера NVIDIA (НЕ чіпає DX12/Performance у грі і НЕ вмикається при бусті). Безпечно для EAC/BattlEye.",
-                        Language::English => "ℹ️ Only updates NVIDIA DRS driver profile (does NOT alter DX12/Performance mode and NEVER auto-starts on Boost). EAC/BattlEye safe.",
-                        Language::Russian => "ℹ️ Меняет только профиль драйвера NVIDIA (НЕ трогает DX12/Performance в игре и НЕ включается сам при бусте). Безопасно для EAC/BattlEye.",
+                        Language::Ukrainian => "[i] Змінює тільки профіль драйвера NVIDIA (НЕ чіпає DX12/Performance у грі і НЕ вмикається при бусті). Безпечно для EAC/BattlEye.",
+                        Language::English => "[i] Only updates NVIDIA DRS driver profile (does NOT alter DX12/Performance mode and NEVER auto-starts on Boost). EAC/BattlEye safe.",
+                        Language::Russian => "[i] Меняет только профиль драйвера NVIDIA (НЕ трогает DX12/Performance в игре и НЕ включается сам при бусте). Безопасно для EAC/BattlEye.",
                     };
                     ui.label(egui::RichText::new(note_txt).font(egui::FontId::proportional(10.5)).color(egui::Color32::GRAY));
 
@@ -3083,9 +3083,9 @@ impl AppState {
                     }
                 } else {
                     match lang {
-                        Language::Ukrainian => "🛡️ ЗАСТОСУВАТИ ВСІ ОБРАНІ ТВІКИ",
-                        Language::English => "🛡️ APPLY ALL SELECTED TWEAKS",
-                        Language::Russian => "🛡️ ПРИМЕНИТЬ ВСЕ ВЫБРАННЫЕ ТВИКИ",
+                        Language::Ukrainian => "⚡ ЗАСТОСУВАТИ ВСІ ОБРАНІ ТВІКИ",
+                        Language::English => "⚡ APPLY ALL SELECTED TWEAKS",
+                        Language::Russian => "⚡ ПРИМЕНИТЬ ВСЕ ВЫБРАННЫЕ ТВИКИ",
                     }.into()
                 };
                 let apply_btn = egui::Button::new(egui::RichText::new(apply_txt).font(egui::FontId::proportional(14.0)).color(egui::Color32::BLACK).strong())
@@ -3225,6 +3225,20 @@ fn main() -> eframe::Result<()> {
         APP_WINDOW_TITLE,
         native_options,
         Box::new(|cc| {
+            if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+                let mut fonts = egui::FontDefinitions::default();
+                fonts.font_data.insert(
+                    "win_seguisym".to_owned(),
+                    egui::FontData::from_owned(bytes),
+                );
+                if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                    fam.push("win_seguisym".to_owned());
+                }
+                if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                    fam.push("win_seguisym".to_owned());
+                }
+                cc.egui_ctx.set_fonts(fonts);
+            }
             let mut app = AppState::default();
             app.sync_system_metrics();
 

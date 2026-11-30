@@ -763,9 +763,9 @@ impl eframe::App for SetupApp {
                 if self.needs_admin_retry {
                     ui.add_space(6.0);
                     let adm_txt = match lang {
-                        Language::Ukrainian => "🛡️ ПЕРЕЗАПУСТИТИ УСТАНОВНИК ЯК АДМІНІСТРАТОР",
-                        Language::English => "🛡️ RESTART INSTALLER AS ADMINISTRATOR",
-                        Language::Russian => "🛡️ ПЕРЕЗАПУСТИТЬ УСТАНОВЩИК ОТ АДМИНИСТРАТОРА",
+                        Language::Ukrainian => "⚡ ПЕРЕЗАПУСТИТИ УСТАНОВНИК ЯК АДМІНІСТРАТОР",
+                        Language::English => "⚡ RESTART INSTALLER AS ADMINISTRATOR",
+                        Language::Russian => "⚡ ПЕРЕЗАПУСТИТЬ УСТАНОВЩИК ОТ АДМИНИСТРАТОРА",
                     };
                     if ui
                         .add(
@@ -1106,7 +1106,23 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "WPing Setup",
         native_options,
-        Box::new(|_cc| Ok(Box::new(SetupApp::default()))),
+        Box::new(|cc| {
+            if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+                let mut fonts = egui::FontDefinitions::default();
+                fonts.font_data.insert(
+                    "win_seguisym".to_owned(),
+                    egui::FontData::from_owned(bytes),
+                );
+                if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                    fam.push("win_seguisym".to_owned());
+                }
+                if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                    fam.push("win_seguisym".to_owned());
+                }
+                cc.egui_ctx.set_fonts(fonts);
+            }
+            Ok(Box::new(SetupApp::default()))
+        }),
     )
 }
 

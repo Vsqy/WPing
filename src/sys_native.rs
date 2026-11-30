@@ -1855,7 +1855,9 @@ pub fn apply_nvidia_potato_mode(level: u8) -> Result<String, String> {
 
     drs.set_dword(prof, NV_ID_DRIVER_CTRL_LOD_BIAS, 0)?; // Off so DX LOD Bias applies cleanly
     drs.set_dword(prof, NV_ID_LOD_BIAS_DX, lod_dx)?;
-    drs.set_dword(prof, NV_ID_LOD_BIAS_OGL, lod_ogl)?;
+    // OGL LOD Bias (0x20403F79) returns NVAPI_INVALID_USER_PRIVILEGE (-137) on modern drivers without Admin;
+    // Fortnite uses DX11/DX12/es31 (never OpenGL), so treat OGL LOD Bias as best-effort optional.
+    let _ = drs.set_dword(prof, NV_ID_LOD_BIAS_OGL, lod_ogl);
     drs.set_dword(prof, NV_ID_AA_TRANSP_SS, 8)?; // AA_MODE_REPLAY_MODE_ALL (Potato textures)
     drs.set_dword(prof, NV_ID_TEX_FILTER_QUAL, 0x14)?; // High Performance
     drs.set_dword(prof, NV_ID_POWER_MGMT, 1)?; // Prefer Maximum Performance
@@ -1876,7 +1878,7 @@ pub fn disable_nvidia_potato_mode() -> Result<String, String> {
 
     drs.del_setting(prof, NV_ID_LOD_BIAS_DX)?;
     drs.del_setting(prof, NV_ID_DRIVER_CTRL_LOD_BIAS)?;
-    drs.del_setting(prof, NV_ID_LOD_BIAS_OGL)?;
+    let _ = drs.del_setting(prof, NV_ID_LOD_BIAS_OGL);
     drs.del_setting(prof, NV_ID_AA_TRANSP_SS)?;
     drs.save()?;
 
@@ -1908,6 +1910,36 @@ mod tests {
     #[test]
     fn win_visual_fx_inspect_reads_cleanly() {
         let _ = inspect_windows_visual_fx();
+    }
+
+    #[test]
+    fn nv_drs_potato_apply_and_disable_roundtrip() {
+        let orig = inspect_nvidia_potato_state();
+        if !orig.nvapi_available {
+            return;
+        }
+        let res_on = apply_nvidia_potato_mode(0);
+        assert!(res_on.is_ok(), "apply failed: {:?}", res_on);
+        let st_on = inspect_nvidia_potato_state();
+        assert!(st_on.potato_active);
+        assert!(st_on.aa_replay_all);
+        assert_eq!(st_on.lod_bias_dx, 1);
+
+        if orig.potato_active {
+            let lvl = if orig.lod_bias_dx >= 50 {
+                2
+            } else if orig.lod_bias_dx >= 12 {
+                1
+            } else {
+                0
+            };
+            assert!(apply_nvidia_potato_mode(lvl).is_ok());
+        } else {
+            let res_off = disable_nvidia_potato_mode();
+            assert!(res_off.is_ok(), "disable failed: {:?}", res_off);
+            let st_off = inspect_nvidia_potato_state();
+            assert!(!st_off.potato_active);
+        }
     }
 }
 
