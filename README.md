@@ -43,5 +43,5 @@ An ultra-fast, lightweight network routing, kernel latency, and FPS optimizer fo
 ## 🚀 Quick Start
 
 1. Download **`WPing_Setup.exe`** from [Releases](https://github.com/Vsqy/WPing/releases/latest).
-2. Run the installer as Administrator (automatically adapts your NIC & applies Windows tweaks).
+2. Run the installer to install (automatically tunes your NIC & applies Windows tweaks) — **or run a newer `WPing_Setup.exe` directly over an existing installation to auto-detect, close any running `WPing.exe`, update in 1 click while keeping your settings, and relaunch.**
 3. Launch **WPing**, choose your game, and click **🚀 ENABLE FULL BOOST**!
