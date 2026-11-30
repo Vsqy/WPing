@@ -21,11 +21,14 @@ use sys_native::{
     apply_nvidia_potato_mode, balance_processes_for_gaming, clean_ram_and_standby,
     disable_05ms_timer, disable_filterkeys, disable_nvidia_potato_mode, discover_optimal_mtu,
     enable_05ms_timer, flush_dns_and_arp_cache, get_active_power_plan, inspect_fortnite_state,
-    inspect_nvidia_potato_state, is_mouse_accel_enabled, is_user_admin, native_icmp_ping,
-    optimize_fortnite_config, query_filterkeys, query_memory_stats, query_timer_resolution,
-    resolve_ipv4, restart_as_admin, restore_balanced_processes, restore_fortnite_config,
-    scan_for_games, set_mouse_accel, set_wifi_scan_enabled, DetectedGame, FortniteDiagnostics,
-    GameDefinition, IcmpProber, MemoryStats, NvidiaPotatoStatus,
+    inspect_nvidia_potato_state, inspect_windows_visual_fx, is_mouse_accel_enabled, is_user_admin,
+    native_icmp_ping, optimize_fortnite_config, query_filterkeys, query_memory_stats,
+    query_timer_resolution, resolve_ipv4, restart_as_admin, restore_balanced_processes,
+    restore_fortnite_config, scan_for_games, set_fortnite_mesh_quality,
+    set_fortnite_minimal_graphics, set_fortnite_render_mode, set_fortnite_resolution_quality,
+    set_mouse_accel, set_wifi_scan_enabled, set_windows_visual_fx, DetectedGame,
+    FortniteDiagnostics, GameDefinition, IcmpProber, MemoryStats, NvidiaPotatoStatus,
+    WindowsVisualFxState,
 };
 use tray_item::{IconSource, TrayItem};
 
@@ -217,8 +220,11 @@ struct AppState {
     // NVIDIA DRS Potato Mode (Native nvapi64.dll)
     nv_potato: NvidiaPotatoStatus,
     nv_potato_level: u8,
-    nv_potato_apply_ini: bool,
     nv_potato_msg: String,
+
+    // Windows Visual FX & Transparency Offload (DWM / GPU)
+    win_visual_fx: WindowsVisualFxState,
+    win_fx_msg: String,
 
     // Async Receivers
     detect_rx: Option<mpsc::Receiver<Option<DetectedGame>>>,
@@ -440,8 +446,10 @@ impl Default for AppState {
 
             nv_potato: detected_nv,
             nv_potato_level: initial_potato_lvl,
-            nv_potato_apply_ini: true,
             nv_potato_msg: String::new(),
+
+            win_visual_fx: inspect_windows_visual_fx(),
+            win_fx_msg: String::new(),
 
             detect_rx: None,
             adapters_rx: None,
@@ -2091,7 +2099,12 @@ impl AppState {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.text_edit_singleline(&mut self.filterkeys_test_input);
-                            if ui.button("🧪 Clear").clicked() {
+                            let clr_btn = match lang {
+                                Language::Ukrainian => "🧪 Очистити",
+                                Language::English => "🧪 Clear",
+                                Language::Russian => "🧪 Очистить",
+                            };
+                            if ui.button(clr_btn).clicked() {
                                 self.filterkeys_test_input.clear();
                             }
                         });
@@ -2105,9 +2118,9 @@ impl AppState {
             ui.group(|ui| {
                 ui.set_width(874.0);
                 let fps_title = match lang {
-                    Language::Ukrainian => "🚀 FPS & Стабільність кадрів (Standby RAM Cleaner + Power Plan + CPU Балансер)",
-                    Language::English => "🚀 FPS & Frametime Booster (Standby RAM Cleaner + Ultimate Power Plan + CPU Balancer)",
-                    Language::Russian => "🚀 FPS и Стабильность кадров (Standby RAM Cleaner + Ultimate Power Plan + CPU Балансер)",
+                    Language::Ukrainian => "🚀 FPS, Windows DWM та Стабільність кадрів (Standby RAM + Прозорість OFF + Живлення + Браузери)",
+                    Language::English => "🚀 FPS, Windows DWM & Frametime Booster (Standby RAM + VisualFX + Power + CPU)",
+                    Language::Russian => "🚀 FPS, Windows DWM и Стабильность кадров (Standby RAM + Прозрачность OFF + Питание + Браузеры)",
                 };
                 ui.label(egui::RichText::new(fps_title).font(egui::FontId::proportional(14.5)).strong().color(egui::Color32::from_rgb(0, 220, 255)));
                 ui.add_space(6.0);
@@ -2115,17 +2128,19 @@ impl AppState {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(420.0);
+                        let (used_lbl, free_lbl) = match lang {
+                            Language::Ukrainian => ("зайнято", "вільно"),
+                            Language::English => ("used", "free"),
+                            Language::Russian => ("занято", "свободно"),
+                        };
                         let ram_text = format!(
-                            "RAM: {} / {} MB ({}% {}) • {} MB Free",
+                            "RAM: {} / {} MB ({}% {}) • {} MB {}",
                             self.mem_stats.used_mb,
                             self.mem_stats.total_mb,
                             self.mem_stats.load_percent,
-                            match lang {
-                                Language::Ukrainian => "зайнято",
-                                Language::English => "used",
-                                Language::Russian => "занято",
-                            },
-                            self.mem_stats.avail_mb
+                            used_lbl,
+                            self.mem_stats.avail_mb,
+                            free_lbl
                         );
                         ui.label(egui::RichText::new(ram_text).strong());
 
@@ -2146,6 +2161,26 @@ impl AppState {
                             Language::Russian => "Авто-очистка RAM при бусте (+ каждые 3 мин при нагрузке)",
                         };
                         ui.checkbox(&mut self.auto_clean_ram, auto_ram_lbl);
+
+                        ui.add_space(4.0);
+                        let mut vfx_off = self.win_visual_fx.transparency_disabled && self.win_visual_fx.best_performance_fx;
+                        let vfx_lbl = match lang {
+                            Language::Ukrainian => "🪟 Вимкнути прозорість і тіні/анімації Windows (DWM/GPU Offload)",
+                            Language::English => "🪟 Disable Windows Transparency, Shadows & Animations (VisualFX=2)",
+                            Language::Russian => "🪟 Выключить прозрачность, тени и анимации Windows (VisualFX=2)",
+                        };
+                        if ui.checkbox(&mut vfx_off, vfx_lbl).changed() {
+                            match set_windows_visual_fx(vfx_off) {
+                                Ok(msg) => {
+                                    self.win_fx_msg = format!("✔ {}", msg);
+                                    self.win_visual_fx = inspect_windows_visual_fx();
+                                }
+                                Err(e) => self.win_fx_msg = format!("✖ {}", e),
+                            }
+                        }
+                        if !self.win_fx_msg.is_empty() {
+                            ui.label(egui::RichText::new(&self.win_fx_msg).font(egui::FontId::proportional(10.5)).color(egui::Color32::from_rgb(0, 220, 255)));
+                        }
                     });
 
                     ui.add_space(16.0);
@@ -2179,25 +2214,53 @@ impl AppState {
                         ui.checkbox(&mut self.auto_apply_power_plan, auto_pwr_lbl);
 
                         let auto_cpu_lbl = match lang {
-                            Language::Ukrainian => "Знижувати пріоритет Chrome/Edge/OneDrive під час гри",
-                            Language::English => "Throttle background Chrome/Edge/OneDrive CPU while gaming",
-                            Language::Russian => "Снижать приоритет Chrome/Edge/OneDrive во время игры",
+                            Language::Ukrainian => "Знижувати пріоритет Chrome/Edge/OneDrive при бусті",
+                            Language::English => "Throttle Chrome/Edge/OneDrive CPU automatically during boost",
+                            Language::Russian => "Снижать приоритет Chrome/Edge/OneDrive при бусте",
                         };
                         ui.checkbox(&mut self.auto_throttle_bg_procs, auto_cpu_lbl);
+
+                        let bg_throttled = !self.adjusted_bg_pids.is_empty();
+                        let bg_btn_txt = match lang {
+                            Language::Ukrainian => if bg_throttled {
+                                format!("🔽 Пріоритет браузерів знижено ({} проц.) — Повернути", self.adjusted_bg_pids.len())
+                            } else {
+                                "🔽 Знизити пріоритет Chrome/Edge/OneDrive зараз".into()
+                            },
+                            Language::English => if bg_throttled {
+                                format!("🔽 Background Browsers Throttled ({}) — Restore", self.adjusted_bg_pids.len())
+                            } else {
+                                "🔽 Throttle Background Browsers Now".into()
+                            },
+                            Language::Russian => if bg_throttled {
+                                format!("🔽 Приоритет браузеров снижен ({} проц.) — Вернуть", self.adjusted_bg_pids.len())
+                            } else {
+                                "🔽 Снизить приоритет Chrome/Edge/OneDrive сейчас".into()
+                            },
+                        };
+                        if ui.button(bg_btn_txt).clicked() {
+                            if bg_throttled {
+                                restore_balanced_processes(&self.adjusted_bg_pids);
+                                self.adjusted_bg_pids.clear();
+                            } else {
+                                let active_pid = self.detected_game.as_ref().map(|g| g.pid);
+                                self.adjusted_bg_pids = balance_processes_for_gaming(active_pid);
+                            }
+                        }
                     });
                 });
             });
 
             ui.add_space(8.0);
 
-            // FORTNITE PRO ENGINE CARD
+            // FORTNITE PRO ENGINE CARD (Separate Config Switches — NOT tied to Potato Mode!)
             ui.group(|ui| {
                 ui.set_width(874.0);
                 ui.horizontal(|ui| {
                     let fn_hdr = match lang {
-                        Language::Ukrainian => "🎮 FORTNITE PRO (NVIDIA Reflex On+Boost, Cosmetic Streaming, EU Сервери)",
-                        Language::English => "🎮 FORTNITE PRO (NVIDIA Reflex On+Boost, Cosmetic Streaming & EU Telemetry)",
-                        Language::Russian => "🎮 FORTNITE PRO (NVIDIA Reflex On+Boost, Cosmetic Streaming, EU Серверы)",
+                        Language::Ukrainian => "🎮 FORTNITE PRO (Reflex, Режим рендерингу, 3D Роздільна здатність та Окремі тумблери)",
+                        Language::English => "🎮 FORTNITE PRO (Reflex, Render Mode, 3D Resolution & Separate FPS Switches)",
+                        Language::Russian => "🎮 FORTNITE PRO (Reflex, Режим рендеринга, 3D Разрешение и Отдельные тумблеры)",
                     };
                     ui.label(egui::RichText::new(fn_hdr).font(egui::FontId::proportional(14.0)).color(egui::Color32::from_rgb(0, 235, 160)).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2216,22 +2279,35 @@ impl AppState {
                     };
                     ui.label(egui::RichText::new(not_found).font(egui::FontId::proportional(11.5)).color(egui::Color32::GRAY));
                 } else {
-                    let reflex_lbl = match self.fn_diag.reflex_mode {
-                        2 => "ON + BOOST ✔",
-                        1 => "ON (No Boost)",
-                        _ => "OFF ⚠️",
+                    let reflex_lbl = match (lang, self.fn_diag.reflex_mode) {
+                        (Language::Ukrainian, 2) => "ON + BOOST ✔",
+                        (Language::Ukrainian, 1) => "ON (без Boost)",
+                        (Language::Ukrainian, _) => "ВИМК ⚠️",
+                        (Language::English, 2) => "ON + BOOST ✔",
+                        (Language::English, 1) => "ON (No Boost)",
+                        (Language::English, _) => "OFF ⚠️",
+                        (Language::Russian, 2) => "ON + BOOST ✔",
+                        (Language::Russian, 1) => "ON (без Boost)",
+                        (Language::Russian, _) => "ВЫКЛ ⚠️",
                     };
-                    let stream_lbl = if self.fn_diag.cosmetic_streaming_disabled {
-                        "Disabled (No Skin Lag) ✔"
-                    } else {
-                        "Enabled ⚠️"
+                    let stream_lbl = match lang {
+                        Language::Ukrainian => if self.fn_diag.cosmetic_streaming_disabled { "Вимкнено (без лагів скінів) ✔" } else { "Увімкнено ⚠️" },
+                        Language::English => if self.fn_diag.cosmetic_streaming_disabled { "Disabled (No Skin Lag) ✔" } else { "Enabled ⚠️" },
+                        Language::Russian => if self.fn_diag.cosmetic_streaming_disabled { "Выключен (без лагов скинов) ✔" } else { "Включен ⚠️" },
+                    };
+                    let mode_lbl = match self.fn_diag.feature_level.as_str() {
+                        "es31" => "Performance (es31)",
+                        "sm5" => "DX11 (sm5)",
+                        "sm6" => "DX12 (sm6)",
+                        _ => "Auto",
                     };
                     ui.label(
                         egui::RichText::new(format!(
-                            "NVIDIA Reflex: {}  |  LowLatency1: {}  |  Cosmetic Streaming: {}",
+                            "NVIDIA Reflex: {}  |  Cosmetic Streaming: {}  |  Render: {}  |  3D Res: {:.0}%",
                             reflex_lbl,
-                            if self.fn_diag.low_latency_tweak1 { "True ✔" } else { "False ⚠️" },
-                            stream_lbl
+                            stream_lbl,
+                            mode_lbl,
+                            self.fn_diag.resolution_quality
                         ))
                         .font(egui::FontId::proportional(11.5))
                         .color(egui::Color32::from_rgb(200, 225, 245))
@@ -2246,19 +2322,137 @@ impl AppState {
                         );
                     }
                     if !self.fn_diag.last_match_server.is_empty() {
+                        let srv_prefix = match lang {
+                            Language::Ukrainian => "🌍 Останній сервер матчу:",
+                            Language::English => "🌍 Last match server:",
+                            Language::Russian => "🌍 Последний сервер матча:",
+                        };
                         ui.label(
-                            egui::RichText::new(format!("🌍 Останній сервер матчу: {}", self.fn_diag.last_match_server))
+                            egui::RichText::new(format!("{} {}", srv_prefix, self.fn_diag.last_match_server))
                                 .font(egui::FontId::proportional(11.0))
                                 .color(egui::Color32::from_rgb(160, 180, 200)),
                         );
                     }
 
                     ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+
+                    // Toggle 1: Render Mode (Performance es31 / DX11 / DX12) + Low Meshes (MeshQuality=0)
+                    ui.horizontal(|ui| {
+                        let r_lbl = match lang {
+                            Language::Ukrainian => "🖥️ Режим рендерингу:",
+                            Language::English => "🖥️ Rendering Mode:",
+                            Language::Russian => "🖥️ Режим рендеринга:",
+                        };
+                        ui.label(egui::RichText::new(r_lbl).strong());
+                        for &(code, label) in &[
+                            ("es31", "Performance (es31)"),
+                            ("sm5", "DX11 (sm5)"),
+                            ("sm6", "DX12 (sm6)"),
+                        ] {
+                            let active = self.fn_diag.feature_level == code;
+                            let btn = egui::Button::new(
+                                egui::RichText::new(label)
+                                    .color(if active { egui::Color32::BLACK } else { egui::Color32::from_rgb(210, 225, 240) })
+                                    .strong(),
+                            )
+                            .fill(if active { egui::Color32::from_rgb(0, 235, 160) } else { egui::Color32::from_rgb(35, 42, 54) });
+                            if ui.add(btn).clicked() {
+                                match set_fortnite_render_mode(code) {
+                                    Ok(msg) => {
+                                        self.fn_status_msg = format!("✔ {}", msg);
+                                        self.fn_diag = inspect_fortnite_state();
+                                    }
+                                    Err(e) => self.fn_status_msg = format!("✖ {}", e),
+                                }
+                            }
+                        }
+
+                        ui.separator();
+                        let mut low_mesh = self.fn_diag.mesh_quality_low;
+                        let mesh_lbl = match lang {
+                            Language::Ukrainian => "🧱 Низькі меші (MeshQuality=0)",
+                            Language::English => "🧱 Low Meshes (MeshQuality=0)",
+                            Language::Russian => "🧱 Низкие меши (MeshQuality=0)",
+                        };
+                        if ui.checkbox(&mut low_mesh, mesh_lbl).changed() {
+                            match set_fortnite_mesh_quality(low_mesh) {
+                                Ok(msg) => {
+                                    self.fn_status_msg = format!("✔ {}", msg);
+                                    self.fn_diag = inspect_fortnite_state();
+                                }
+                                Err(e) => self.fn_status_msg = format!("✖ {}", e),
+                            }
+                        }
+                    });
+
+                    ui.add_space(4.0);
+                    // Toggle 2: sg.ResolutionQuality (3D Resolution %)
+                    ui.horizontal(|ui| {
+                        let res_lbl = match lang {
+                            Language::Ukrainian => "📐 3D Роздільна здатність (sg.ResolutionQuality):",
+                            Language::English => "📐 3D Resolution (sg.ResolutionQuality):",
+                            Language::Russian => "📐 3D Разрешение (sg.ResolutionQuality):",
+                        };
+                        ui.label(egui::RichText::new(res_lbl).strong());
+                        let cur_res = self.fn_diag.resolution_quality.round() as u32;
+                        for &(pct, tag) in &[
+                            (70u32, "70% (Макс FPS)"),
+                            (75u32, "75% (GTX 1650)"),
+                            (85u32, "85%"),
+                            (100u32, "100%"),
+                        ] {
+                            let tag_loc = if pct == 70 && lang == Language::English {
+                                "70% (Max FPS)"
+                            } else if pct == 70 && lang == Language::Russian {
+                                "70% (Макс FPS)"
+                            } else {
+                                tag
+                            };
+                            let active = cur_res == pct;
+                            let btn = egui::Button::new(
+                                egui::RichText::new(tag_loc)
+                                    .color(if active { egui::Color32::BLACK } else { egui::Color32::from_rgb(210, 225, 240) })
+                                    .strong(),
+                            )
+                            .fill(if active { egui::Color32::from_rgb(0, 200, 255) } else { egui::Color32::from_rgb(35, 42, 54) });
+                            if ui.add(btn).clicked() {
+                                match set_fortnite_resolution_quality(pct) {
+                                    Ok(msg) => {
+                                        self.fn_status_msg = format!("✔ {}", msg);
+                                        self.fn_diag = inspect_fortnite_state();
+                                    }
+                                    Err(e) => self.fn_status_msg = format!("✖ {}", e),
+                                }
+                            }
+                        }
+                    });
+
+                    ui.add_space(4.0);
+                    // Toggle 3: Heavy visual settings in 0
+                    let mut min_gfx = self.fn_diag.all_heavy_gfx_zero;
+                    let min_gfx_lbl = match lang {
+                        Language::Ukrainian => "🎨 Важкі ефекти у 0 (Тіні, Дальність, Ефекти, Текстури, Трава, GI/Відбиття, AA, Розмиття = Off)",
+                        Language::English => "🎨 Minimal Graphics in 0 (Shadows, ViewDist, Effects, Textures, Foliage, GI, Reflections, AA, MotionBlur = Off)",
+                        Language::Russian => "🎨 Тяжёлые эффекты в 0 (Тени, Дальность, Эффекты, Текстуры, Трава, GI/Отражения, AA, Размытие = Off)",
+                    };
+                    if ui.checkbox(&mut min_gfx, min_gfx_lbl).changed() {
+                        match set_fortnite_minimal_graphics(min_gfx) {
+                            Ok(msg) => {
+                                self.fn_status_msg = format!("✔ {}", msg);
+                                self.fn_diag = inspect_fortnite_state();
+                            }
+                            Err(e) => self.fn_status_msg = format!("✖ {}", e),
+                        }
+                    }
+
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         let opt_btn_txt = match lang {
-                            Language::Ukrainian => "⚡ ОПТИМІЗУВАТИ FORTNITE (REFLEX ON+BOOST + БЕЗ ЛАГІВ)",
-                            Language::English => "⚡ OPTIMIZE FORTNITE CONFIG (REFLEX ON+BOOST + FPS)",
-                            Language::Russian => "⚡ ОПТИМИЗИРОВАТЬ FORTNITE (REFLEX ON+BOOST + БЕЗ ЛАГОВ)",
+                            Language::Ukrainian => "⚡ REFLEX ON+BOOST + БЕЗ ЛАГІВ СКІНІВ",
+                            Language::English => "⚡ REFLEX ON+BOOST + DISABLE SKIN STREAMING",
+                            Language::Russian => "⚡ REFLEX ON+BOOST + БЕЗ ЛАГОВ СКИНОВ",
                         };
                         if ui.add(egui::Button::new(egui::RichText::new(opt_btn_txt).color(egui::Color32::BLACK).strong()).fill(egui::Color32::from_rgb(0, 235, 160))).clicked() {
                             match optimize_fortnite_config() {
@@ -2272,9 +2466,9 @@ impl AppState {
 
                         if self.fn_diag.has_backup {
                             let rest_txt = match lang {
-                                Language::Ukrainian => "↩ Відновити бекап",
-                                Language::English => "↩ Restore Backup",
-                                Language::Russian => "↩ Восстановить бекап",
+                                Language::Ukrainian => "↩ Відновити бекап INI",
+                                Language::English => "↩ Restore INI Backup",
+                                Language::Russian => "↩ Восстановить бэкап INI",
                             };
                             if ui.button(rest_txt).clicked() {
                                 match restore_fortnite_config() {
@@ -2296,14 +2490,14 @@ impl AppState {
 
             ui.add_space(8.0);
 
-            // POTATO MODE CARD (NATIVE NVIDIA PROFILE INSPECTOR ENGINE — nvapi64.dll)
+            // POTATO MODE CARD (Standalone Toggle Option — NVIDIA Profile Inspector nvapi64.dll ONLY)
             ui.group(|ui| {
                 ui.set_width(874.0);
                 ui.horizontal(|ui| {
                     let pot_hdr = match lang {
-                        Language::Ukrainian => "🥔 POTATO MODE (NVIDIA Profile Inspector Engine — вбудований nvapi64.dll)",
-                        Language::English => "🥔 POTATO MODE (Native NVIDIA Profile Inspector Engine — nvapi64.dll)",
-                        Language::Russian => "🥔 POTATO MODE (NVIDIA Profile Inspector Engine — встроенный nvapi64.dll)",
+                        Language::Ukrainian => "🥔 POTATO MODE (Опція NVIDIA Profile Inspector — не вмикається сама при бусті)",
+                        Language::English => "🥔 POTATO MODE (Optional NVIDIA Profile Inspector Toggle — Manual Only)",
+                        Language::Russian => "🥔 POTATO MODE (Опция NVIDIA Profile Inspector — не включается сама при бусте)",
                     };
                     ui.label(egui::RichText::new(pot_hdr).font(egui::FontId::proportional(14.0)).color(egui::Color32::from_rgb(255, 190, 40)).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2324,15 +2518,15 @@ impl AppState {
                 } else {
                     let (state_txt, state_col) = if self.nv_potato.potato_active {
                         match lang {
-                            Language::Ukrainian => ("● POTATO MODE: АКТИВНО ✔", egui::Color32::from_rgb(0, 235, 160)),
-                            Language::English => ("● POTATO MODE: ACTIVE ✔", egui::Color32::from_rgb(0, 235, 160)),
-                            Language::Russian => ("● POTATO MODE: АКТИВНО ✔", egui::Color32::from_rgb(0, 235, 160)),
+                            Language::Ukrainian => ("● POTATO MODE: УВІМКНЕНО ✔", egui::Color32::from_rgb(0, 235, 160)),
+                            Language::English => ("● POTATO MODE: ENABLED ✔", egui::Color32::from_rgb(0, 235, 160)),
+                            Language::Russian => ("● POTATO MODE: ВКЛЮЧЁН ✔", egui::Color32::from_rgb(0, 235, 160)),
                         }
                     } else {
                         match lang {
-                            Language::Ukrainian => ("○ СТАНДАРТНІ ТЕКСТУРИ (ВИМКНЕНО)", egui::Color32::from_rgb(175, 190, 210)),
-                            Language::English => ("○ STANDARD TEXTURES (OFF)", egui::Color32::from_rgb(175, 190, 210)),
-                            Language::Russian => ("○ СТАНДАРТНЫЕ ТЕКСТУРЫ (ВЫКЛ)", egui::Color32::from_rgb(175, 190, 210)),
+                            Language::Ukrainian => ("○ ВИМКНЕНО (ЗВИЧАЙНІ ТЕКСТУРИ)", egui::Color32::from_rgb(175, 190, 210)),
+                            Language::English => ("○ DISABLED (STANDARD TEXTURES)", egui::Color32::from_rgb(175, 190, 210)),
+                            Language::Russian => ("○ ВЫКЛЮЧЕН (ОБЫЧНЫЕ ТЕКСТУРЫ)", egui::Color32::from_rgb(175, 190, 210)),
                         }
                     };
 
@@ -2358,16 +2552,12 @@ impl AppState {
                     ui.horizontal(|ui| {
                         let lvl_lbl = match lang {
                             Language::Ukrainian => "Рівень мила (LOD):",
-                            Language::English => "Potato Intensity:",
+                            Language::English => "Texture Blur (LOD):",
                             Language::Russian => "Уровень мыла (LOD):",
                         };
                         ui.label(egui::RichText::new(lvl_lbl).strong());
 
-                        let p0 = match lang {
-                            Language::Ukrainian => "Pro Lite (+0.125 • Fortnite.nip)",
-                            Language::English => "Pro Lite (+0.125 • Fortnite.nip)",
-                            Language::Russian => "Pro Lite (+0.125 • Fortnite.nip)",
-                        };
+                        let p0 = "Pro Lite (+0.125 • Fortnite.nip)";
                         let p1 = match lang {
                             Language::Ukrainian => "Potato Classic (+3.0 LOD • Топ FPS)",
                             Language::English => "Potato Classic (+3.0 LOD • Best FPS)",
@@ -2383,39 +2573,62 @@ impl AppState {
                         ui.selectable_value(&mut self.nv_potato_level, 2, p2);
                     });
 
-                    if self.fn_diag.installed {
-                        let ini_chk = match lang {
-                            Language::Ukrainian => "Також знизити графіку в Fortnite GameUserSettings.ini (Тіні=0, Ефекти=0, Трава=Off, з бекапом)",
-                            Language::English => "Also set Fortnite GameUserSettings.ini scalability to minimal (Shadows=0, Effects=0, Grass=Off, with backup)",
-                            Language::Russian => "Также снизить графику в Fortnite GameUserSettings.ini (Тени=0, Эффекты=0, Трава=Off, с бэкапом)",
-                        };
-                        ui.checkbox(&mut self.nv_potato_apply_ini, ini_chk);
-                    }
-
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        let apply_txt = match lang {
-                            Language::Ukrainian => "🥔 УВІМКНУТИ POTATO MODE (БЕЗ ПЕРЕЗАВАНТАЖЕННЯ ПК)",
-                            Language::English => "🥔 ENABLE POTATO MODE (NATIVE NVIDIA DRS)",
-                            Language::Russian => "🥔 ВКЛЮЧИТЬ POTATO MODE (НАПРЯМУЮ В ДРАЙВЕР)",
+                        let mut pot_on = self.nv_potato.potato_active;
+                        let pot_chk_lbl = match lang {
+                            Language::Ukrainian => "🥔 Potato Mode (NVIDIA DRS)",
+                            Language::English => "🥔 Potato Mode (NVIDIA DRS)",
+                            Language::Russian => "🥔 Potato Mode (NVIDIA DRS)",
                         };
-                        if ui.add(egui::Button::new(egui::RichText::new(apply_txt).color(egui::Color32::BLACK).strong()).fill(egui::Color32::from_rgb(255, 190, 40))).clicked() {
-                            match apply_nvidia_potato_mode(self.nv_potato_level, self.nv_potato_apply_ini) {
+                        if ui.checkbox(&mut pot_on, egui::RichText::new(pot_chk_lbl).strong()).changed() {
+                            let res = if pot_on {
+                                apply_nvidia_potato_mode(self.nv_potato_level)
+                            } else {
+                                disable_nvidia_potato_mode()
+                            };
+                            match res {
                                 Ok(msg) => {
                                     self.nv_potato_msg = format!("✔ {}", msg);
                                     self.nv_potato = inspect_nvidia_potato_state();
-                                    self.fn_diag = inspect_fortnite_state();
+                                }
+                                Err(e) => self.nv_potato_msg = format!("✖ {}", e),
+                            }
+                        }
+
+                        let apply_txt = match lang {
+                            Language::Ukrainian => if self.nv_potato.potato_active {
+                                "💾 ОНОВИТИ РІВЕНЬ LOD"
+                            } else {
+                                "🥔 УВІМКНУТИ POTATO MODE"
+                            },
+                            Language::English => if self.nv_potato.potato_active {
+                                "💾 UPDATE LOD LEVEL"
+                            } else {
+                                "🥔 ENABLE POTATO MODE"
+                            },
+                            Language::Russian => if self.nv_potato.potato_active {
+                                "💾 ОБНОВИТЬ УРОВЕНЬ LOD"
+                            } else {
+                                "🥔 ВКЛЮЧИТЬ POTATO MODE"
+                            },
+                        };
+                        if ui.add(egui::Button::new(egui::RichText::new(apply_txt).color(egui::Color32::BLACK).strong()).fill(egui::Color32::from_rgb(255, 190, 40))).clicked() {
+                            match apply_nvidia_potato_mode(self.nv_potato_level) {
+                                Ok(msg) => {
+                                    self.nv_potato_msg = format!("✔ {}", msg);
+                                    self.nv_potato = inspect_nvidia_potato_state();
                                 }
                                 Err(e) => self.nv_potato_msg = format!("✖ {}", e),
                             }
                         }
 
                         let off_txt = match lang {
-                            Language::Ukrainian => "↩ ВИМКНУТИ POTATO MODE (ЗВИЧАЙНІ ТЕКСТУРИ)",
-                            Language::English => "↩ DISABLE POTATO MODE (RESTORE TEXTURES)",
-                            Language::Russian => "↩ ВЫКЛЮЧИТЬ POTATO MODE (ОБЫЧНЫЕ ТЕКСТУРЫ)",
+                            Language::Ukrainian => "↩ ВИМКНУТИ (ЗВИЧАЙНІ ТЕКСТУРИ)",
+                            Language::English => "↩ DISABLE (STANDARD TEXTURES)",
+                            Language::Russian => "↩ ВЫКЛЮЧИТЬ (ОБЫЧНЫЕ ТЕКСТУРЫ)",
                         };
-                        if ui.add_enabled(self.nv_potato.profile_found, egui::Button::new(off_txt)).clicked() {
+                        if ui.add_enabled(self.nv_potato.potato_active, egui::Button::new(off_txt)).clicked() {
                             match disable_nvidia_potato_mode() {
                                 Ok(msg) => {
                                     self.nv_potato_msg = format!("✔ {}", msg);
@@ -2427,9 +2640,9 @@ impl AppState {
                     });
 
                     let note_txt = match lang {
-                        Language::Ukrainian => "ℹ️ Безпечно для EAC / BattlEye (стандартний API NVIDIA DRS). Перезапустіть Fortnite після застосування.",
-                        Language::English => "ℹ️ 100% EAC / BattlEye safe (standard NVIDIA DRS driver profile). Restart Fortnite after applying.",
-                        Language::Russian => "ℹ️ Безопасно для EAC / BattlEye (стандартный API NVIDIA DRS). Перезапустите Fortnite после применения.",
+                        Language::Ukrainian => "ℹ️ Змінює тільки профіль драйвера NVIDIA (НЕ чіпає DX12/Performance у грі і НЕ вмикається при бусті). Безпечно для EAC/BattlEye.",
+                        Language::English => "ℹ️ Only updates NVIDIA DRS driver profile (does NOT alter DX12/Performance mode and NEVER auto-starts on Boost). EAC/BattlEye safe.",
+                        Language::Russian => "ℹ️ Меняет только профиль драйвера NVIDIA (НЕ трогает DX12/Performance в игре и НЕ включается сам при бусте). Безопасно для EAC/BattlEye.",
                     };
                     ui.label(egui::RichText::new(note_txt).font(egui::FontId::proportional(10.5)).color(egui::Color32::GRAY));
 
@@ -2495,7 +2708,12 @@ impl AppState {
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("⚡ Only <28ms (Best)").clicked() {
+                    let best_btn = match lang {
+                        Language::Ukrainian => "⚡ Лише <28ms (Кращі)",
+                        Language::English => "⚡ Only <28ms (Best)",
+                        Language::Russian => "⚡ Только <28ms (Лучшие)",
+                    };
+                    if ui.button(best_btn).clicked() {
                         for r in &mut self.valve_regions {
                             r.keep_enabled = r.ping_ms.map_or(matches!(r.code.as_str(), "waw" | "sto" | "fra"), |p| p < 28.0);
                         }
@@ -2534,10 +2752,22 @@ impl AppState {
                         });
                     }
 
-                    let cs_cmd_lbl = if self.cs2_cfg_copied {
-                        "✔ Скопійовано в буфер!"
-                    } else {
-                        "📋 Копіювати команди CS2 (maxping 25)"
+                    let cs_cmd_lbl = match lang {
+                        Language::Ukrainian => if self.cs2_cfg_copied {
+                            "✔ Скопійовано в буфер!"
+                        } else {
+                            "📋 Копіювати команди CS2 (maxping 25)"
+                        },
+                        Language::English => if self.cs2_cfg_copied {
+                            "✔ Copied to clipboard!"
+                        } else {
+                            "📋 Copy CS2 commands (maxping 25)"
+                        },
+                        Language::Russian => if self.cs2_cfg_copied {
+                            "✔ Скопировано в буфер!"
+                        } else {
+                            "📋 Копировать команды CS2 (maxping 25)"
+                        },
                     };
                     if ui.button(cs_cmd_lbl).clicked() {
                         ui.output_mut(|o| o.copied_text = "mm_dedicated_search_maxping 25; rate 1000000; cl_net_buffer_ticks 0; cl_interp_ratio 1".into());
@@ -2755,13 +2985,42 @@ impl AppState {
                         ui.label(egui::RichText::new(net_hdr).font(egui::FontId::proportional(14.0)).color(egui::Color32::from_rgb(0, 220, 255)).strong());
                         ui.add_space(4.0);
 
-                        ui.checkbox(&mut self.tweak_opts.tweak_nagle, egui::RichText::new("Disable Nagle (TcpAckFrequency=1, TCPNoDelay=1, DelAck=0)").strong());
-                        ui.checkbox(&mut self.tweak_opts.tweak_tcp_stack, egui::RichText::new("Deep TCP Stack: RSC=Off, PacketCoalescing=Off, Ack=10ms/1, BBR2/CTCP").strong());
-                        ui.checkbox(&mut self.tweak_opts.tweak_afd_mtu, egui::RichText::new("Winsock AFD + IPv4 First + Fix MTU=1500 (Jumbo Off)").strong());
-                        ui.checkbox(&mut self.tweak_opts.tweak_throttling, egui::RichText::new("NetworkThrottlingIndex=0xffffffff & MMCSS Games High").strong());
-                        ui.checkbox(&mut self.tweak_opts.tweak_qos, egui::RichText::new("QoS DSCP 46 (EF) for Game + Fortnite UDP 9000-9200 / 22222").strong());
-                        ui.checkbox(&mut self.tweak_opts.tweak_nic_metric, egui::RichText::new("Physical Metric=5 (AutoMetric=Off) vs VPN Metric=500").strong());
-                        ui.checkbox(&mut self.tweak_opts.tweak_nic_hardware, egui::RichText::new("NIC Driver: InterruptMod=Off, GigaLite=Off, EEE=Off, RSS=On").strong());
+                        let (t1, t2, t3, t4, t5, t6, t7) = match lang {
+                            Language::Ukrainian => (
+                                "Вимкнути Nagle (TcpAckFrequency=1, TCPNoDelay=1, DelAck=0)",
+                                "Глибокий TCP-стек: RSC=Off, Coalescing=Off, Ack=10ms/1, BBR2",
+                                "Winsock AFD + Пріоритет IPv4 + Виправлення MTU=1500",
+                                "NetworkThrottlingIndex=0xffffffff & MMCSS Games High",
+                                "QoS DSCP 46 (EF) для гри + Fortnite UDP 9000-9200 / 22222",
+                                "Фізичний адаптер Metric=5 (AutoMetric=Off) vs VPN Metric=500",
+                                "Драйвер NIC: InterruptMod=Off, GigaLite=Off, EEE=Off, RSS=On",
+                            ),
+                            Language::English => (
+                                "Disable Nagle (TcpAckFrequency=1, TCPNoDelay=1, DelAck=0)",
+                                "Deep TCP Stack: RSC=Off, PacketCoalescing=Off, Ack=10ms/1, BBR2/CTCP",
+                                "Winsock AFD + IPv4 First + Fix MTU=1500 (Jumbo Off)",
+                                "NetworkThrottlingIndex=0xffffffff & MMCSS Games High",
+                                "QoS DSCP 46 (EF) for Game + Fortnite UDP 9000-9200 / 22222",
+                                "Physical Metric=5 (AutoMetric=Off) vs VPN Metric=500",
+                                "NIC Driver: InterruptMod=Off, GigaLite=Off, EEE=Off, RSS=On",
+                            ),
+                            Language::Russian => (
+                                "Отключить Nagle (TcpAckFrequency=1, TCPNoDelay=1, DelAck=0)",
+                                "Глубокий TCP-стек: RSC=Off, Coalescing=Off, Ack=10ms/1, BBR2",
+                                "Winsock AFD + Приоритет IPv4 + Исправление MTU=1500",
+                                "NetworkThrottlingIndex=0xffffffff & MMCSS Games High",
+                                "QoS DSCP 46 (EF) для игры + Fortnite UDP 9000-9200 / 22222",
+                                "Физический адаптер Metric=5 (AutoMetric=Off) vs VPN Metric=500",
+                                "Драйвер NIC: InterruptMod=Off, GigaLite=Off, EEE=Off, RSS=On",
+                            ),
+                        };
+                        ui.checkbox(&mut self.tweak_opts.tweak_nagle, egui::RichText::new(t1).strong());
+                        ui.checkbox(&mut self.tweak_opts.tweak_tcp_stack, egui::RichText::new(t2).strong());
+                        ui.checkbox(&mut self.tweak_opts.tweak_afd_mtu, egui::RichText::new(t3).strong());
+                        ui.checkbox(&mut self.tweak_opts.tweak_throttling, egui::RichText::new(t4).strong());
+                        ui.checkbox(&mut self.tweak_opts.tweak_qos, egui::RichText::new(t5).strong());
+                        ui.checkbox(&mut self.tweak_opts.tweak_nic_metric, egui::RichText::new(t6).strong());
+                        ui.checkbox(&mut self.tweak_opts.tweak_nic_hardware, egui::RichText::new(t7).strong());
                     });
                 });
 
@@ -2803,7 +3062,11 @@ impl AppState {
                         ui.checkbox(&mut self.tweak_opts.tweak_win11_timer, egui::RichText::new(f3).strong());
                         ui.label(egui::RichText::new(fd3).font(egui::FontId::proportional(10.5)).color(egui::Color32::GRAY));
 
-                        let f4 = format!("IFEO High CPU & I/O Priority ({})", self.supported_games[self.selected_game].exe);
+                        let f4 = match lang {
+                            Language::Ukrainian => format!("IFEO Високий CPU та I/O пріоритет ({})", self.supported_games[self.selected_game].exe),
+                            Language::English => format!("IFEO High CPU & I/O Priority ({})", self.supported_games[self.selected_game].exe),
+                            Language::Russian => format!("IFEO Высокий CPU и I/O приоритет ({})", self.supported_games[self.selected_game].exe),
+                        };
                         ui.checkbox(&mut self.tweak_opts.tweak_game_priority_ifeo, egui::RichText::new(f4).strong());
                     });
                 });
@@ -2813,7 +3076,11 @@ impl AppState {
 
             ui.horizontal(|ui| {
                 let apply_txt = if self.tweaks_busy {
-                    "⏳ Applying...".to_string()
+                    match lang {
+                        Language::Ukrainian => "⏳ Застосування...".to_string(),
+                        Language::English => "⏳ Applying...".to_string(),
+                        Language::Russian => "⏳ Применение...".to_string(),
+                    }
                 } else {
                     match lang {
                         Language::Ukrainian => "🛡️ ЗАСТОСУВАТИ ВСІ ОБРАНІ ТВІКИ",

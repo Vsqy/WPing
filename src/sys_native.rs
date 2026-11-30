@@ -905,7 +905,7 @@ pub fn set_wifi_scan_enabled(adapter_name: &str, enable: bool) -> bool {
 
 // ---------------- FORTNITE PRO ENGINE (CONFIG + TELEMETRY PARSER) ----------------
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct FortniteDiagnostics {
     pub installed: bool,
     pub config_path: String,
@@ -915,6 +915,35 @@ pub struct FortniteDiagnostics {
     pub eu_qos_summary: String,
     pub last_match_server: String,
     pub has_backup: bool,
+    pub feature_level: String,
+    pub mesh_quality_low: bool,
+    pub resolution_quality: f32,
+    pub all_heavy_gfx_zero: bool,
+}
+
+impl Default for FortniteDiagnostics {
+    fn default() -> Self {
+        Self {
+            installed: false,
+            config_path: String::new(),
+            reflex_mode: 0,
+            low_latency_tweak1: false,
+            cosmetic_streaming_disabled: false,
+            eu_qos_summary: String::new(),
+            last_match_server: String::new(),
+            has_backup: false,
+            feature_level: String::new(),
+            mesh_quality_low: false,
+            resolution_quality: 100.0,
+            all_heavy_gfx_zero: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WindowsVisualFxState {
+    pub transparency_disabled: bool,
+    pub best_performance_fx: bool,
 }
 
 fn fortnite_config_dir() -> Option<std::path::PathBuf> {
@@ -942,6 +971,10 @@ pub fn inspect_fortnite_state() -> FortniteDiagnostics {
         diag.installed = true;
         diag.config_path = cfg_path.to_string_lossy().to_string();
         if let Ok(content) = std::fs::read_to_string(&cfg_path) {
+            let mut heavy_zero_count = 0u8;
+            let mut grass_off = false;
+            let mut blur_off = false;
+
             for line in content.lines() {
                 let l = line.trim();
                 if let Some(val) = l.strip_prefix("LatencyTweak2=") {
@@ -956,8 +989,40 @@ pub fn inspect_fortnite_state() -> FortniteDiagnostics {
                     if val.trim().contains("Disabled") {
                         diag.cosmetic_streaming_disabled = true;
                     }
+                } else if let Some(val) = l.strip_prefix("PreferredFeatureLevel=") {
+                    diag.feature_level = val.trim().to_lowercase();
+                } else if let Some(val) = l.strip_prefix("MeshQuality=") {
+                    diag.mesh_quality_low = val.trim() == "0";
+                } else if let Some(val) = l.strip_prefix("sg.ResolutionQuality=") {
+                    if let Ok(v) = val.trim().parse::<f32>() {
+                        diag.resolution_quality = v;
+                    }
+                } else if let Some(val) = l.strip_prefix("bShowGrass=") {
+                    grass_off = val.trim().eq_ignore_ascii_case("False");
+                } else if let Some(val) = l.strip_prefix("bMotionBlur=") {
+                    blur_off = val.trim().eq_ignore_ascii_case("False");
+                } else if l.starts_with("sg.") {
+                    for k in &[
+                        "sg.ViewDistanceQuality=",
+                        "sg.AntiAliasingQuality=",
+                        "sg.ShadowQuality=",
+                        "sg.GlobalIlluminationQuality=",
+                        "sg.ReflectionQuality=",
+                        "sg.PostProcessQuality=",
+                        "sg.TextureQuality=",
+                        "sg.EffectsQuality=",
+                        "sg.FoliageQuality=",
+                        "sg.ShadingQuality=",
+                    ] {
+                        if let Some(v) = l.strip_prefix(k) {
+                            if v.trim() == "0" {
+                                heavy_zero_count += 1;
+                            }
+                        }
+                    }
                 }
             }
+            diag.all_heavy_gfx_zero = heavy_zero_count >= 9 && grass_off && blur_off;
         }
     }
 
@@ -1046,8 +1111,10 @@ fn upsert_ini_key(lines: &mut Vec<String>, section: &str, key: &str, value: &str
     }
 }
 
-/// Applies competitive latency & FPS settings to Fortnite GameUserSettings.ini (backing up first).
-pub fn optimize_fortnite_config() -> Result<String, String> {
+fn edit_fortnite_ini<F>(mut f: F) -> Result<(), String>
+where
+    F: FnMut(&mut Vec<String>),
+{
     let Some(saved) = fortnite_config_dir() else {
         return Err("LOCALAPPDATA not found".into());
     };
@@ -1057,6 +1124,12 @@ pub fn optimize_fortnite_config() -> Result<String, String> {
         .join("GameUserSettings.ini");
     if !cfg_path.exists() {
         return Err("Fortnite GameUserSettings.ini not found".into());
+    }
+
+    if let Ok(meta) = std::fs::metadata(&cfg_path) {
+        if meta.permissions().readonly() {
+            return Err("GameUserSettings.ini has Read-Only attribute — disable Read-Only in file properties first".into());
+        }
     }
 
     let bak_path = saved
@@ -1069,23 +1142,93 @@ pub fn optimize_fortnite_config() -> Result<String, String> {
 
     let raw = std::fs::read_to_string(&cfg_path).map_err(|e| format!("Read error: {}", e))?;
     let mut lines: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
-
-    let sec = "[/Script/FortniteGame.FortGameUserSettings]";
-    upsert_ini_key(&mut lines, sec, "LatencyTweak2", "2");
-    upsert_ini_key(&mut lines, sec, "bLatencyTweak1", "True");
-    upsert_ini_key(&mut lines, sec, "bDisableCosmeticStreaming", "True");
-    upsert_ini_key(&mut lines, sec, "CosmeticStreamingEnabled", "CodeSet_Disabled");
-    upsert_ini_key(&mut lines, sec, "bAllowDownloadHighResMips", "False");
-    upsert_ini_key(&mut lines, sec, "bMotionBlur", "False");
-    upsert_ini_key(&mut lines, sec, "bShowGrass", "False");
-    upsert_ini_key(&mut lines, sec, "bUseVSync", "False");
-    upsert_ini_key(&mut lines, sec, "bUseDynamicResolution", "False");
-    upsert_ini_key(&mut lines, sec, "bUseGPUCrashDebugging", "False");
+    f(&mut lines);
 
     let out = lines.join("\r\n") + "\r\n";
-    std::fs::write(&cfg_path, out.as_bytes()).map_err(|e| format!("Write error: {}", e))?;
+    std::fs::write(&cfg_path, out.as_bytes()).map_err(|e| format!("Write error: {}", e))
+}
 
-    Ok("Reflex=On+Boost, LowLatency=True, CosmeticStreaming=Off, MotionBlur/Grass/VSync=Off".into())
+/// Applies competitive Reflex & Cosmetic Streaming latency settings to Fortnite GameUserSettings.ini (backing up first).
+pub fn optimize_fortnite_config() -> Result<String, String> {
+    edit_fortnite_ini(|lines| {
+        let sec = "[/Script/FortniteGame.FortGameUserSettings]";
+        upsert_ini_key(lines, sec, "LatencyTweak2", "2");
+        upsert_ini_key(lines, sec, "bLatencyTweak1", "True");
+        upsert_ini_key(lines, sec, "bDisableCosmeticStreaming", "True");
+        upsert_ini_key(lines, sec, "CosmeticStreamingEnabled", "CodeSet_Disabled");
+        upsert_ini_key(lines, sec, "bAllowDownloadHighResMips", "False");
+        upsert_ini_key(lines, sec, "bUseVSync", "False");
+        upsert_ini_key(lines, sec, "bUseDynamicResolution", "False");
+        upsert_ini_key(lines, sec, "bUseGPUCrashDebugging", "False");
+    })?;
+
+    Ok("Reflex=On+Boost, LowLatency=True, CosmeticStreaming=Off, VSync/DynRes=Off".into())
+}
+
+/// Separate switch: sets Fortnite D3D feature level ("es31" = Performance Mode, "sm5" = DX11, "sm6" = DX12).
+pub fn set_fortnite_render_mode(feature_level: &str) -> Result<String, String> {
+    let lvl = match feature_level {
+        "es31" | "sm5" | "sm6" => feature_level,
+        _ => return Err("Invalid feature level".into()),
+    };
+    edit_fortnite_ini(|lines| {
+        upsert_ini_key(lines, "[D3DRHIPreference]", "PreferredFeatureLevel", lvl);
+    })?;
+    Ok(format!("Fortnite PreferredFeatureLevel={}", lvl))
+}
+
+/// Separate switch: sets Performance Mode Mesh Quality (0 = Low Meshes, 1 = High Meshes).
+pub fn set_fortnite_mesh_quality(low_meshes: bool) -> Result<String, String> {
+    let v = if low_meshes { "0" } else { "1" };
+    edit_fortnite_ini(|lines| {
+        upsert_ini_key(lines, "[PerformanceMode]", "MeshQuality", v);
+    })?;
+    Ok(format!("Fortnite MeshQuality={}", v))
+}
+
+/// Separate switch: sets 3D Resolution % (sg.ResolutionQuality + FortGameUserSettings scale keys).
+pub fn set_fortnite_resolution_quality(percent: u32) -> Result<String, String> {
+    let pct = percent.clamp(50, 100);
+    let pct_str = pct.to_string();
+    let pct_float = format!("{}.000000", pct);
+    edit_fortnite_ini(|lines| {
+        upsert_ini_key(lines, "[ScalabilityGroups]", "sg.ResolutionQuality", &pct_str);
+        let fg = "[/Script/FortniteGame.FortGameUserSettings]";
+        upsert_ini_key(lines, fg, "PotentiallyUpscaledResolutionQuality", &pct_float);
+        upsert_ini_key(lines, fg, "NeverUpscaledResolutionQuality", &pct_float);
+    })?;
+    Ok(format!("Fortnite 3D ResolutionQuality={}%", pct))
+}
+
+/// Separate switch: sets all heavy Fortnite scalability settings to 0 (Minimal) or 1 (Low/Medium).
+pub fn set_fortnite_minimal_graphics(enable: bool) -> Result<String, String> {
+    let val = if enable { "0" } else { "1" };
+    let flag = if enable { "False" } else { "True" };
+    edit_fortnite_ini(|lines| {
+        let sg = "[ScalabilityGroups]";
+        for k in &[
+            "sg.ViewDistanceQuality",
+            "sg.AntiAliasingQuality",
+            "sg.ShadowQuality",
+            "sg.GlobalIlluminationQuality",
+            "sg.ReflectionQuality",
+            "sg.PostProcessQuality",
+            "sg.TextureQuality",
+            "sg.EffectsQuality",
+            "sg.FoliageQuality",
+            "sg.ShadingQuality",
+        ] {
+            upsert_ini_key(lines, sg, k, val);
+        }
+        let fg = "[/Script/FortniteGame.FortGameUserSettings]";
+        upsert_ini_key(lines, fg, "bMotionBlur", "False");
+        upsert_ini_key(lines, fg, "bShowGrass", flag);
+    })?;
+    Ok(if enable {
+        "Fortnite Scalability=0 (Shadows/GI/Effects/Textures/Foliage/Grass=Off)".into()
+    } else {
+        "Fortnite Scalability set to 1 (Low/Standard)".into()
+    })
 }
 
 pub fn restore_fortnite_config() -> Result<String, String> {
@@ -1105,6 +1248,182 @@ pub fn restore_fortnite_config() -> Result<String, String> {
     }
     std::fs::copy(&bak_path, &cfg_path).map_err(|e| format!("Restore error: {}", e))?;
     Ok("Restored original Fortnite GameUserSettings.ini".into())
+}
+
+// =========================================================================
+// WINDOWS VISUAL FX & TRANSPARENCY (DWM / GPU OFFLOAD)
+// =========================================================================
+
+fn reg_read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            hKey: isize,
+            lpSubKey: *const u16,
+            ulOptions: u32,
+            samDesired: u32,
+            phkResult: *mut isize,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hKey: isize,
+            lpValueName: *const u16,
+            lpReserved: *mut u32,
+            lpType: *mut u32,
+            lpData: *mut u8,
+            lpcbData: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(hKey: isize) -> i32;
+    }
+
+    const HKEY_CURRENT_USER: isize = -2147483647i32 as isize;
+    const KEY_READ: u32 = 0x20019;
+
+    let sub_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let val_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey: isize = 0;
+
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let mut data: u32 = 0;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        let mut kind: u32 = 0;
+        let rc = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            &mut data as *mut u32 as *mut u8,
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        if rc == 0 {
+            Some(data)
+        } else {
+            None
+        }
+    }
+}
+
+fn reg_write_hkcu_dword(subkey: &str, value_name: &str, data: u32) -> Result<(), String> {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegCreateKeyExW(
+            hKey: isize,
+            lpSubKey: *const u16,
+            Reserved: u32,
+            lpClass: *mut u16,
+            dwOptions: u32,
+            samDesired: u32,
+            lpSecurityAttributes: *const std::ffi::c_void,
+            phkResult: *mut isize,
+            lpdwDisposition: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            hKey: isize,
+            lpValueName: *const u16,
+            Reserved: u32,
+            dwType: u32,
+            lpData: *const u8,
+            cbData: u32,
+        ) -> i32;
+        fn RegCloseKey(hKey: isize) -> i32;
+    }
+
+    const HKEY_CURRENT_USER: isize = -2147483647i32 as isize;
+    const KEY_WRITE: u32 = 0x20006;
+    const REG_DWORD: u32 = 4;
+
+    let sub_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let val_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey: isize = 0;
+
+    unsafe {
+        let rc_open = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub_w.as_ptr(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        );
+        if rc_open != 0 {
+            return Err(format!("RegCreateKeyExW({}) failed ({})", subkey, rc_open));
+        }
+        let rc_set = RegSetValueExW(
+            hkey,
+            val_w.as_ptr(),
+            0,
+            REG_DWORD,
+            &data as *const u32 as *const u8,
+            std::mem::size_of::<u32>() as u32,
+        );
+        RegCloseKey(hkey);
+        if rc_set != 0 {
+            return Err(format!("RegSetValueExW({}) failed ({})", value_name, rc_set));
+        }
+    }
+    Ok(())
+}
+
+pub fn inspect_windows_visual_fx() -> WindowsVisualFxState {
+    let transp = reg_read_hkcu_dword(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "EnableTransparency",
+    );
+    let vfx = reg_read_hkcu_dword(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects",
+        "VisualFXSetting",
+    );
+    WindowsVisualFxState {
+        transparency_disabled: transp == Some(0),
+        best_performance_fx: vfx == Some(2),
+    }
+}
+
+/// Separate switch: disables or restores Windows transparency & desktop visual effects (DWM GPU offload).
+pub fn set_windows_visual_fx(disable_fx: bool) -> Result<String, String> {
+    reg_write_hkcu_dword(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "EnableTransparency",
+        if disable_fx { 0 } else { 1 },
+    )?;
+    reg_write_hkcu_dword(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects",
+        "VisualFXSetting",
+        if disable_fx { 2 } else { 0 },
+    )?;
+
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE,
+        };
+        const SPI_SETDROPSHADOW: u32 = 0x1025;
+        const SPI_SETCLIENTAREAANIMATION: u32 = 0x1043;
+        let param = if disable_fx { 0usize } else { 1usize };
+        let _ = SystemParametersInfoW(
+            SPI_SETDROPSHADOW,
+            0,
+            param as *mut std::ffi::c_void,
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        );
+        let _ = SystemParametersInfoW(
+            SPI_SETCLIENTAREAANIMATION,
+            0,
+            param as *mut std::ffi::c_void,
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        );
+    }
+
+    Ok(if disable_fx {
+        "Windows VisualFXSetting=2 & EnableTransparency=0 applied".into()
+    } else {
+        "Windows Transparency & Visual Effects restored".into()
+    })
 }
 
 // =========================================================================
@@ -1521,9 +1840,10 @@ pub fn inspect_nvidia_potato_state() -> NvidiaPotatoStatus {
     st
 }
 
-/// Applies native NVIDIA Profile Inspector Potato Mode to Fortnite DRS profile (+ optional GameUserSettings scalability).
+/// Applies native NVIDIA Profile Inspector Potato Mode to the Fortnite DRS profile ONLY.
+/// Does NOT modify Fortnite rendering mode or GameUserSettings.ini.
 /// level: 0 = Fortnite.nip Pro (+0.125 LOD), 1 = Classic Potato (+3.0 LOD), 2 = Ultra Clay (+7.5 LOD).
-pub fn apply_nvidia_potato_mode(level: u8, apply_fn_ini_potato: bool) -> Result<String, String> {
+pub fn apply_nvidia_potato_mode(level: u8) -> Result<String, String> {
     let drs = NvDrsSession::open()?;
     let prof = drs.get_or_create_fortnite_profile()?;
 
@@ -1541,58 +1861,10 @@ pub fn apply_nvidia_potato_mode(level: u8, apply_fn_ini_potato: bool) -> Result<
     drs.set_dword(prof, NV_ID_POWER_MGMT, 1)?; // Prefer Maximum Performance
     drs.save()?;
 
-    let mut summary = format!(
+    Ok(format!(
         "NVIDIA DRS Potato [{}] applied & saved (AA=0x08, DriverLOD=Off, Quality=HighPerf)",
         label
-    );
-
-    if apply_fn_ini_potato {
-        if let Some(saved) = fortnite_config_dir() {
-            let cfg_path = saved
-                .join("Config")
-                .join("WindowsClient")
-                .join("GameUserSettings.ini");
-            if cfg_path.exists() {
-                let bak_path = saved
-                    .join("Config")
-                    .join("WindowsClient")
-                    .join("GameUserSettings.ini.wping.bak");
-                if !bak_path.exists() {
-                    let _ = std::fs::copy(&cfg_path, &bak_path);
-                }
-                if let Ok(raw) = std::fs::read_to_string(&cfg_path) {
-                    let mut lines: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
-                    let sg = "[ScalabilityGroups]";
-                    for k in &[
-                        "sg.ViewDistanceQuality",
-                        "sg.AntiAliasingQuality",
-                        "sg.ShadowQuality",
-                        "sg.GlobalIlluminationQuality",
-                        "sg.ReflectionQuality",
-                        "sg.PostProcessQuality",
-                        "sg.TextureQuality",
-                        "sg.EffectsQuality",
-                        "sg.FoliageQuality",
-                        "sg.ShadingQuality",
-                    ] {
-                        upsert_ini_key(&mut lines, sg, k, "0");
-                    }
-                    let fg = "[/Script/FortniteGame.FortGameUserSettings]";
-                    upsert_ini_key(&mut lines, fg, "bMotionBlur", "False");
-                    upsert_ini_key(&mut lines, fg, "bShowGrass", "False");
-                    upsert_ini_key(&mut lines, fg, "bAllowDownloadHighResMips", "False");
-                    upsert_ini_key(&mut lines, fg, "bUseVSync", "False");
-
-                    let out = lines.join("\r\n") + "\r\n";
-                    if std::fs::write(&cfg_path, out.as_bytes()).is_ok() {
-                        summary.push_str(" + Fortnite Scalability=0 (Minimal)");
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(summary)
+    ))
 }
 
 /// Removes Potato Mode overrides from the Fortnite NVIDIA DRS profile (restoring sharp standard textures).
@@ -1631,6 +1903,11 @@ mod tests {
                 assert_eq!(st.potato_active, st.aa_replay_all || st.lod_bias_dx > 0);
             }
         }
+    }
+
+    #[test]
+    fn win_visual_fx_inspect_reads_cleanly() {
+        let _ = inspect_windows_visual_fx();
     }
 }
 
