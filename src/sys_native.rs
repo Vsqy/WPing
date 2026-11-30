@@ -1202,6 +1202,7 @@ struct NvDrsSession {
     hmod: *mut std::ffi::c_void,
     sess: isize,
     destroy_fn: unsafe extern "C" fn(isize) -> i32,
+    unload_fn: Option<unsafe extern "C" fn() -> i32>,
     load_fn: unsafe extern "C" fn(isize) -> i32,
     save_fn: unsafe extern "C" fn(isize) -> i32,
     find_profile_fn: unsafe extern "C" fn(isize, *const u16, *mut isize) -> i32,
@@ -1221,6 +1222,9 @@ impl Drop for NvDrsSession {
             }
             if self.sess != 0 {
                 let _ = (self.destroy_fn)(self.sess);
+            }
+            if let Some(unload) = self.unload_fn {
+                let _ = unload();
             }
             if !self.hmod.is_null() {
                 let _ = FreeLibrary(self.hmod);
@@ -1360,6 +1364,13 @@ impl NvDrsSession {
                     }
                 };
 
+            let unload_raw = qi(0xD22BDD7E);
+            let unload_fn: Option<unsafe extern "C" fn() -> i32> = if unload_raw.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute(unload_raw))
+            };
+
             let rc_init = init_fn();
             if rc_init != 0 {
                 FreeLibrary(hmod);
@@ -1369,6 +1380,9 @@ impl NvDrsSession {
             let mut sess: isize = 0;
             let rc_sess = create_sess_fn(&mut sess);
             if rc_sess != 0 || sess == 0 {
+                if let Some(unload) = unload_fn {
+                    let _ = unload();
+                }
                 FreeLibrary(hmod);
                 return Err(format!("NvAPI_DRS_CreateSession failed ({})", rc_sess));
             }
@@ -1377,6 +1391,7 @@ impl NvDrsSession {
                 hmod,
                 sess,
                 destroy_fn,
+                unload_fn,
                 load_fn,
                 save_fn,
                 find_profile_fn,
@@ -1595,6 +1610,30 @@ pub fn disable_nvidia_potato_mode() -> Result<String, String> {
 
     Ok("Potato Mode overrides removed from NVIDIA Fortnite profile (Standard textures restored)".into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nv_wide_buf_null_terminates() {
+        let buf = nv_wide_buf("Fortnite");
+        assert_eq!(buf[0], b'F' as u16);
+        assert_eq!(buf[8], 0);
+        assert_eq!(buf[2047], 0);
+    }
+
+    #[test]
+    fn nv_drs_repeated_inspect_does_not_crash() {
+        for _ in 0..3 {
+            let st = inspect_nvidia_potato_state();
+            if st.nvapi_available {
+                assert_eq!(st.potato_active, st.aa_replay_all || st.lod_bias_dx > 0);
+            }
+        }
+    }
+}
+
 
 
 
