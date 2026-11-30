@@ -1107,4 +1107,494 @@ pub fn restore_fortnite_config() -> Result<String, String> {
     Ok("Restored original Fortnite GameUserSettings.ini".into())
 }
 
+// =========================================================================
+// NATIVE NVIDIA DRS / PROFILE INSPECTOR ENGINE (nvapi64.dll) — POTATO MODE
+// =========================================================================
+
+const NV_ID_LOD_BIAS_DX: u32 = 0x00738E8F; // Texture Filtering - LOD Bias (DX) (1 step = +0.125)
+const NV_ID_DRIVER_CTRL_LOD_BIAS: u32 = 0x00638E8F; // Driver Controlled LOD Bias (0 = Off, 1 = On)
+const NV_ID_LOD_BIAS_OGL: u32 = 0x20403F79; // Texture Filtering - LOD Bias (OGL) (1 step = +0.0625)
+const NV_ID_AA_TRANSP_SS: u32 = 0x10D48A85; // Antialiasing - Transparency Supersampling (8 = ReplayAll)
+const NV_ID_TEX_FILTER_QUAL: u32 = 0x00CE2691; // Texture Filtering - Quality (0x14 = High Performance)
+const NV_ID_POWER_MGMT: u32 = 0x1057EB71; // Power Management Mode (1 = Prefer Maximum Performance)
+const NVAPI_SETTING_NOT_FOUND: i32 = -160;
+
+#[derive(Clone, Debug, Default)]
+pub struct NvidiaPotatoStatus {
+    pub nvapi_available: bool,
+    pub profile_found: bool,
+    pub potato_active: bool,
+    pub lod_bias_dx: i32,
+    pub driver_ctrl_lod_off: bool,
+    pub aa_replay_all: bool,
+    pub tex_quality_high_perf: bool,
+    pub max_power_perf: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NvDrsSetting {
+    version: u32,
+    setting_name: [u16; 2048],
+    setting_id: u32,
+    setting_type: u32,
+    setting_location: u32,
+    is_current_predefined: u32,
+    is_predefined_valid: u32,
+    predefined_value_buf: [u8; 4100],
+    current_value_buf: [u8; 4100],
+}
+
+impl Default for NvDrsSetting {
+    fn default() -> Self {
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.version = (std::mem::size_of::<Self>() as u32) | (1 << 16);
+        s
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NvDrsProfile {
+    version: u32,
+    profile_name: [u16; 2048],
+    gpu_support: u32,
+    is_predefined: u32,
+    num_of_apps: u32,
+    num_of_settings: u32,
+}
+
+impl Default for NvDrsProfile {
+    fn default() -> Self {
+        let mut p: Self = unsafe { std::mem::zeroed() };
+        p.version = (std::mem::size_of::<Self>() as u32) | (1 << 16);
+        p
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NvDrsApplicationV1 {
+    version: u32,
+    is_predefined: u32,
+    app_name: [u16; 2048],
+    user_friendly_name: [u16; 2048],
+    launcher: [u16; 2048],
+}
+
+impl Default for NvDrsApplicationV1 {
+    fn default() -> Self {
+        let mut a: Self = unsafe { std::mem::zeroed() };
+        a.version = (std::mem::size_of::<Self>() as u32) | (1 << 16);
+        a
+    }
+}
+
+fn nv_wide_buf(s: &str) -> [u16; 2048] {
+    let mut b = [0u16; 2048];
+    for (i, c) in s.encode_utf16().take(2047).enumerate() {
+        b[i] = c;
+    }
+    b
+}
+
+struct NvDrsSession {
+    hmod: *mut std::ffi::c_void,
+    sess: isize,
+    destroy_fn: unsafe extern "C" fn(isize) -> i32,
+    load_fn: unsafe extern "C" fn(isize) -> i32,
+    save_fn: unsafe extern "C" fn(isize) -> i32,
+    find_profile_fn: unsafe extern "C" fn(isize, *const u16, *mut isize) -> i32,
+    create_profile_fn: unsafe extern "C" fn(isize, *const NvDrsProfile, *mut isize) -> i32,
+    create_app_fn: unsafe extern "C" fn(isize, isize, *mut NvDrsApplicationV1) -> i32,
+    get_setting_fn: unsafe extern "C" fn(isize, isize, u32, *mut NvDrsSetting) -> i32,
+    set_setting_fn: unsafe extern "C" fn(isize, isize, *mut NvDrsSetting) -> i32,
+    del_setting_fn: unsafe extern "C" fn(isize, isize, u32) -> i32,
+}
+
+impl Drop for NvDrsSession {
+    fn drop(&mut self) {
+        unsafe {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn FreeLibrary(hLibModule: *mut std::ffi::c_void) -> i32;
+            }
+            if self.sess != 0 {
+                let _ = (self.destroy_fn)(self.sess);
+            }
+            if !self.hmod.is_null() {
+                let _ = FreeLibrary(self.hmod);
+            }
+        }
+    }
+}
+
+impl NvDrsSession {
+    fn open() -> Result<Self, String> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LoadLibraryA(lpLibFileName: *const u8) -> *mut std::ffi::c_void;
+            fn GetProcAddress(
+                hModule: *mut std::ffi::c_void,
+                lpProcName: *const u8,
+            ) -> *const std::ffi::c_void;
+            fn FreeLibrary(hLibModule: *mut std::ffi::c_void) -> i32;
+        }
+
+        unsafe {
+            let hmod = LoadLibraryA(b"nvapi64.dll\0".as_ptr());
+            if hmod.is_null() {
+                return Err("nvapi64.dll not found (NVIDIA driver required)".into());
+            }
+
+            let qi_raw = GetProcAddress(hmod, b"nvapi_QueryInterface\0".as_ptr());
+            if qi_raw.is_null() {
+                FreeLibrary(hmod);
+                return Err("nvapi_QueryInterface export missing".into());
+            }
+
+            type QiFn = unsafe extern "C" fn(u32) -> *const std::ffi::c_void;
+            let qi: QiFn = std::mem::transmute(qi_raw);
+
+            let resolve = |id: u32| -> Result<*const std::ffi::c_void, String> {
+                let p = qi(id);
+                if p.is_null() {
+                    Err(format!("NVAPI function 0x{:08X} unavailable", id))
+                } else {
+                    Ok(p)
+                }
+            };
+
+            let init_fn: unsafe extern "C" fn() -> i32 = match resolve(0x0150E828) {
+                Ok(p) => std::mem::transmute(p),
+                Err(e) => {
+                    FreeLibrary(hmod);
+                    return Err(e);
+                }
+            };
+            let create_sess_fn: unsafe extern "C" fn(*mut isize) -> i32 =
+                match resolve(0x0694D52E) {
+                    Ok(p) => std::mem::transmute(p),
+                    Err(e) => {
+                        FreeLibrary(hmod);
+                        return Err(e);
+                    }
+                };
+            let destroy_fn: unsafe extern "C" fn(isize) -> i32 = match resolve(0xDAD9CFF8) {
+                Ok(p) => std::mem::transmute(p),
+                Err(e) => {
+                    FreeLibrary(hmod);
+                    return Err(e);
+                }
+            };
+            let load_fn: unsafe extern "C" fn(isize) -> i32 = match resolve(0x375DBD6B) {
+                Ok(p) => std::mem::transmute(p),
+                Err(e) => {
+                    FreeLibrary(hmod);
+                    return Err(e);
+                }
+            };
+            let save_fn: unsafe extern "C" fn(isize) -> i32 = match resolve(0xFCBC7E14) {
+                Ok(p) => std::mem::transmute(p),
+                Err(e) => {
+                    FreeLibrary(hmod);
+                    return Err(e);
+                }
+            };
+            let find_profile_fn: unsafe extern "C" fn(isize, *const u16, *mut isize) -> i32 =
+                match resolve(0x7E4A9A0B) {
+                    Ok(p) => std::mem::transmute(p),
+                    Err(e) => {
+                        FreeLibrary(hmod);
+                        return Err(e);
+                    }
+                };
+            let create_profile_fn: unsafe extern "C" fn(
+                isize,
+                *const NvDrsProfile,
+                *mut isize,
+            ) -> i32 = match resolve(0xCC176068) {
+                Ok(p) => std::mem::transmute(p),
+                Err(e) => {
+                    FreeLibrary(hmod);
+                    return Err(e);
+                }
+            };
+            let create_app_fn: unsafe extern "C" fn(
+                isize,
+                isize,
+                *mut NvDrsApplicationV1,
+            ) -> i32 = match resolve(0x4347A9DE) {
+                Ok(p) => std::mem::transmute(p),
+                Err(e) => {
+                    FreeLibrary(hmod);
+                    return Err(e);
+                }
+            };
+            let get_setting_fn: unsafe extern "C" fn(
+                isize,
+                isize,
+                u32,
+                *mut NvDrsSetting,
+            ) -> i32 = match resolve(0x73BF8338) {
+                Ok(p) => std::mem::transmute(p),
+                Err(e) => {
+                    FreeLibrary(hmod);
+                    return Err(e);
+                }
+            };
+            let set_setting_fn: unsafe extern "C" fn(isize, isize, *mut NvDrsSetting) -> i32 =
+                match resolve(0x577DD202) {
+                    Ok(p) => std::mem::transmute(p),
+                    Err(e) => {
+                        FreeLibrary(hmod);
+                        return Err(e);
+                    }
+                };
+            let del_setting_fn: unsafe extern "C" fn(isize, isize, u32) -> i32 =
+                match resolve(0xE4A26362) {
+                    Ok(p) => std::mem::transmute(p),
+                    Err(e) => {
+                        FreeLibrary(hmod);
+                        return Err(e);
+                    }
+                };
+
+            let rc_init = init_fn();
+            if rc_init != 0 {
+                FreeLibrary(hmod);
+                return Err(format!("NvAPI_Initialize failed ({})", rc_init));
+            }
+
+            let mut sess: isize = 0;
+            let rc_sess = create_sess_fn(&mut sess);
+            if rc_sess != 0 || sess == 0 {
+                FreeLibrary(hmod);
+                return Err(format!("NvAPI_DRS_CreateSession failed ({})", rc_sess));
+            }
+
+            let obj = Self {
+                hmod,
+                sess,
+                destroy_fn,
+                load_fn,
+                save_fn,
+                find_profile_fn,
+                create_profile_fn,
+                create_app_fn,
+                get_setting_fn,
+                set_setting_fn,
+                del_setting_fn,
+            };
+
+            let rc_load = (obj.load_fn)(obj.sess);
+            if rc_load != 0 {
+                return Err(format!("NvAPI_DRS_LoadSettings failed ({})", rc_load));
+            }
+
+            Ok(obj)
+        }
+    }
+
+    fn find_fortnite_profile(&self) -> Option<isize> {
+        let name = nv_wide_buf("Fortnite");
+        let mut prof: isize = 0;
+        let rc = unsafe { (self.find_profile_fn)(self.sess, name.as_ptr(), &mut prof) };
+        if rc == 0 && prof != 0 {
+            Some(prof)
+        } else {
+            None
+        }
+    }
+
+    fn get_or_create_fortnite_profile(&self) -> Result<isize, String> {
+        if let Some(p) = self.find_fortnite_profile() {
+            return Ok(p);
+        }
+
+        let mut desc = NvDrsProfile::default();
+        desc.profile_name = nv_wide_buf("Fortnite");
+        desc.gpu_support = 1; // GeForce
+        let mut prof: isize = 0;
+        let rc = unsafe { (self.create_profile_fn)(self.sess, &desc, &mut prof) };
+        if rc != 0 || prof == 0 {
+            return Err(format!("NvAPI_DRS_CreateProfile failed ({})", rc));
+        }
+
+        for exe in &[
+            "fortnitelauncher.exe",
+            "fortniteclient-win64-shipping.exe",
+            "fortniteclient-win64-shipping_eac_eos.exe",
+            "fortniteclient-win64-shipping_be.exe",
+            "fortniteclient-win64-shipping_eac.exe",
+            "fortniteclient.exe",
+            "fortniteclient-win64-test.exe",
+        ] {
+            let mut app = NvDrsApplicationV1::default();
+            app.app_name = nv_wide_buf(exe);
+            let _ = unsafe { (self.create_app_fn)(self.sess, prof, &mut app) };
+        }
+
+        Ok(prof)
+    }
+
+    fn get_dword(&self, prof: isize, setting_id: u32) -> Option<u32> {
+        let mut st = NvDrsSetting::default();
+        let rc = unsafe { (self.get_setting_fn)(self.sess, prof, setting_id, &mut st) };
+        if rc == 0 {
+            Some(u32::from_le_bytes(
+                st.current_value_buf[0..4].try_into().ok()?,
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn set_dword(&self, prof: isize, setting_id: u32, val: u32) -> Result<(), String> {
+        let mut st = NvDrsSetting::default();
+        st.setting_id = setting_id;
+        st.setting_type = 0; // NVDRS_DWORD_TYPE
+        st.current_value_buf[0..4].copy_from_slice(&val.to_le_bytes());
+        let rc = unsafe { (self.set_setting_fn)(self.sess, prof, &mut st) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("SetSetting(0x{:08X}) failed ({})", setting_id, rc))
+        }
+    }
+
+    fn del_setting(&self, prof: isize, setting_id: u32) -> Result<(), String> {
+        let rc = unsafe { (self.del_setting_fn)(self.sess, prof, setting_id) };
+        if rc == 0 || rc == NVAPI_SETTING_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(format!("DeleteProfileSetting(0x{:08X}) failed ({})", setting_id, rc))
+        }
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let rc = unsafe { (self.save_fn)(self.sess) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("NvAPI_DRS_SaveSettings failed ({})", rc))
+        }
+    }
+}
+
+/// Inspects live NVIDIA Driver Settings ("Fortnite" DRS profile) via nvapi64.dll.
+pub fn inspect_nvidia_potato_state() -> NvidiaPotatoStatus {
+    let mut st = NvidiaPotatoStatus::default();
+    let Ok(drs) = NvDrsSession::open() else {
+        return st;
+    };
+    st.nvapi_available = true;
+
+    let Some(prof) = drs.find_fortnite_profile() else {
+        return st;
+    };
+    st.profile_found = true;
+
+    if let Some(raw_lod) = drs.get_dword(prof, NV_ID_LOD_BIAS_DX) {
+        st.lod_bias_dx = raw_lod as i32;
+    }
+    st.driver_ctrl_lod_off = drs.get_dword(prof, NV_ID_DRIVER_CTRL_LOD_BIAS) == Some(0);
+    st.aa_replay_all = drs.get_dword(prof, NV_ID_AA_TRANSP_SS) == Some(8);
+    st.tex_quality_high_perf = drs.get_dword(prof, NV_ID_TEX_FILTER_QUAL) == Some(0x14);
+    st.max_power_perf = drs.get_dword(prof, NV_ID_POWER_MGMT) == Some(1);
+    st.potato_active = st.aa_replay_all || st.lod_bias_dx > 0;
+    st
+}
+
+/// Applies native NVIDIA Profile Inspector Potato Mode to Fortnite DRS profile (+ optional GameUserSettings scalability).
+/// level: 0 = Fortnite.nip Pro (+0.125 LOD), 1 = Classic Potato (+3.0 LOD), 2 = Ultra Clay (+7.5 LOD).
+pub fn apply_nvidia_potato_mode(level: u8, apply_fn_ini_potato: bool) -> Result<String, String> {
+    let drs = NvDrsSession::open()?;
+    let prof = drs.get_or_create_fortnite_profile()?;
+
+    let (lod_dx, lod_ogl, label) = match level {
+        0 => (0x00000001u32, 0x00000002u32, "Pro Lite (+0.125 LOD / Fortnite.nip)"),
+        1 => (0x00000018u32, 0x00000030u32, "Potato Classic (+3.000 LOD)"),
+        _ => (0x0000003Cu32, 0x00000078u32, "Ultra Clay (+7.500 LOD)"),
+    };
+
+    drs.set_dword(prof, NV_ID_DRIVER_CTRL_LOD_BIAS, 0)?; // Off so DX LOD Bias applies cleanly
+    drs.set_dword(prof, NV_ID_LOD_BIAS_DX, lod_dx)?;
+    drs.set_dword(prof, NV_ID_LOD_BIAS_OGL, lod_ogl)?;
+    drs.set_dword(prof, NV_ID_AA_TRANSP_SS, 8)?; // AA_MODE_REPLAY_MODE_ALL (Potato textures)
+    drs.set_dword(prof, NV_ID_TEX_FILTER_QUAL, 0x14)?; // High Performance
+    drs.set_dword(prof, NV_ID_POWER_MGMT, 1)?; // Prefer Maximum Performance
+    drs.save()?;
+
+    let mut summary = format!(
+        "NVIDIA DRS Potato [{}] applied & saved (AA=0x08, DriverLOD=Off, Quality=HighPerf)",
+        label
+    );
+
+    if apply_fn_ini_potato {
+        if let Some(saved) = fortnite_config_dir() {
+            let cfg_path = saved
+                .join("Config")
+                .join("WindowsClient")
+                .join("GameUserSettings.ini");
+            if cfg_path.exists() {
+                let bak_path = saved
+                    .join("Config")
+                    .join("WindowsClient")
+                    .join("GameUserSettings.ini.wping.bak");
+                if !bak_path.exists() {
+                    let _ = std::fs::copy(&cfg_path, &bak_path);
+                }
+                if let Ok(raw) = std::fs::read_to_string(&cfg_path) {
+                    let mut lines: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
+                    let sg = "[ScalabilityGroups]";
+                    for k in &[
+                        "sg.ViewDistanceQuality",
+                        "sg.AntiAliasingQuality",
+                        "sg.ShadowQuality",
+                        "sg.GlobalIlluminationQuality",
+                        "sg.ReflectionQuality",
+                        "sg.PostProcessQuality",
+                        "sg.TextureQuality",
+                        "sg.EffectsQuality",
+                        "sg.FoliageQuality",
+                        "sg.ShadingQuality",
+                    ] {
+                        upsert_ini_key(&mut lines, sg, k, "0");
+                    }
+                    let fg = "[/Script/FortniteGame.FortGameUserSettings]";
+                    upsert_ini_key(&mut lines, fg, "bMotionBlur", "False");
+                    upsert_ini_key(&mut lines, fg, "bShowGrass", "False");
+                    upsert_ini_key(&mut lines, fg, "bAllowDownloadHighResMips", "False");
+                    upsert_ini_key(&mut lines, fg, "bUseVSync", "False");
+
+                    let out = lines.join("\r\n") + "\r\n";
+                    if std::fs::write(&cfg_path, out.as_bytes()).is_ok() {
+                        summary.push_str(" + Fortnite Scalability=0 (Minimal)");
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(summary)
+}
+
+/// Removes Potato Mode overrides from the Fortnite NVIDIA DRS profile (restoring sharp standard textures).
+pub fn disable_nvidia_potato_mode() -> Result<String, String> {
+    let drs = NvDrsSession::open()?;
+    let Some(prof) = drs.find_fortnite_profile() else {
+        return Err("NVIDIA Fortnite profile not found".into());
+    };
+
+    drs.del_setting(prof, NV_ID_LOD_BIAS_DX)?;
+    drs.del_setting(prof, NV_ID_DRIVER_CTRL_LOD_BIAS)?;
+    drs.del_setting(prof, NV_ID_LOD_BIAS_OGL)?;
+    drs.del_setting(prof, NV_ID_AA_TRANSP_SS)?;
+    drs.save()?;
+
+    Ok("Potato Mode overrides removed from NVIDIA Fortnite profile (Standard textures restored)".into())
+}
+
+
 

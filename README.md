@@ -1,4 +1,4 @@
-# ⚡ WPing v2.2 — Fortnite Pro, CS2, Latency & FPS Optimizer
+# ⚡ WPing v2.3 — Fortnite Pro, Potato Mode, Ping & FPS Optimizer
 > **Created by Vsqy**
 
 An ultra-fast, lightweight network routing, kernel latency, and FPS optimizer for competitive online gaming, built natively with **Rust** (~14 MB RAM, 0% CPU overhead).
@@ -17,6 +17,7 @@ An ultra-fast, lightweight network routing, kernel latency, and FPS optimizer fo
 * **FilterKeys 0 Keyboard Delay & 1:1 Raw Mouse:** Eliminates Windows repeat/debounce latency (`Fortnite Pro 150/25`, `Ultra Fast 120/20`, live typing test box) plus 1-click Mouse Acceleration disable (`1:1 Raw Aim`).
 * **Standby RAM Purge & Working Set Cleaner:** Empties idle background browser bloat (`Chrome`, `Edge`, `Discord`, `SteamWebHelper`) and purges Windows Standby Page List (`NtSetSystemInformation`) to prevent 1% Low FPS stutters.
 * **Ultimate Performance Power Switching & CPU Balancer:** Automatically activates Ultimate/High Performance while gaming and throttles heavy background updaters/browsers (`Below Normal`) without hurting Discord audio.
+* **Native NVIDIA Potato Mode (`nvapi64.dll` DRS):** Built-in NVIDIA Profile Inspector engine for Fortnite (no external tools required) — configures `LOD Bias (DX/OGL)`, `Driver Controlled LOD Bias = Off`, `AA Transparency Supersampling = 0x08 (ReplayAll)`, `Texture Filtering Quality = High Performance`, and `Power Management = Max Performance`, with 1-click texture restore.
 
 ### 3. 🌐 Smart Network, Gaming DNS Benchmark & Path MTU Finder
 * **Verified Game Relay Monitoring:** Probes Valve Relays (Warsaw, Frankfurt, Vienna, Stockholm), Fortnite/AWS EU nodes, and Cloudflare/AWS Anycast every 10 seconds natively.

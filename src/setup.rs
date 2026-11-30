@@ -123,7 +123,7 @@ impl eframe::App for SetupApp {
             // Title
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("⚡ WPING v2.0 SETUP")
+                    egui::RichText::new("⚡ WPING v2.3 SETUP")
                         .font(egui::FontId::proportional(22.0))
                         .color(egui::Color32::from_rgb(0, 230, 153))
                         .strong(),

@@ -18,17 +18,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 use sys_native::{
     activate_power_plan, activate_ultimate_or_high_perf, apply_filterkeys,
-    balance_processes_for_gaming, clean_ram_and_standby, disable_05ms_timer, disable_filterkeys,
-    discover_optimal_mtu, enable_05ms_timer, flush_dns_and_arp_cache, get_active_power_plan,
-    inspect_fortnite_state, is_mouse_accel_enabled, is_user_admin, native_icmp_ping,
+    apply_nvidia_potato_mode, balance_processes_for_gaming, clean_ram_and_standby,
+    disable_05ms_timer, disable_filterkeys, disable_nvidia_potato_mode, discover_optimal_mtu,
+    enable_05ms_timer, flush_dns_and_arp_cache, get_active_power_plan, inspect_fortnite_state,
+    inspect_nvidia_potato_state, is_mouse_accel_enabled, is_user_admin, native_icmp_ping,
     optimize_fortnite_config, query_filterkeys, query_memory_stats, query_timer_resolution,
     resolve_ipv4, restart_as_admin, restore_balanced_processes, restore_fortnite_config,
     scan_for_games, set_mouse_accel, set_wifi_scan_enabled, DetectedGame, FortniteDiagnostics,
-    GameDefinition, IcmpProber, MemoryStats,
+    GameDefinition, IcmpProber, MemoryStats, NvidiaPotatoStatus,
 };
 use tray_item::{IconSource, TrayItem};
 
-const APP_WINDOW_TITLE: &str = "WPing v2.2 - Fortnite, Ping, FPS & Input Optimizer";
+const APP_WINDOW_TITLE: &str = "WPing v2.3 - Fortnite, Potato Mode, Ping & FPS Optimizer";
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -213,6 +214,12 @@ struct AppState {
     fn_diag: FortniteDiagnostics,
     fn_status_msg: String,
 
+    // NVIDIA DRS Potato Mode (Native nvapi64.dll)
+    nv_potato: NvidiaPotatoStatus,
+    nv_potato_level: u8,
+    nv_potato_apply_ini: bool,
+    nv_potato_msg: String,
+
     // Async Receivers
     detect_rx: Option<mpsc::Receiver<Option<DetectedGame>>>,
     adapters_rx: Option<mpsc::Receiver<Vec<NetworkAdapter>>>,
@@ -255,19 +262,30 @@ impl Default for AppState {
 
         let initial_logs = match lang {
             Language::Ukrainian => vec![
-                "WPing v2.2 готовий. Сканування мережевого стека та Fortnite...".into(),
+                "WPing v2.3 готовий. Сканування мережі, Fortnite та NVIDIA DRS...".into(),
             ],
             Language::English => vec![
-                "WPing v2.2 ready. Scanning network stack & Fortnite telemetry...".into(),
+                "WPing v2.3 ready. Scanning network stack, Fortnite & NVIDIA DRS...".into(),
             ],
             Language::Russian => vec![
-                "WPing v2.2 готов. Сканирование сетевого стека и Fortnite...".into(),
+                "WPing v2.3 готов. Сканирование сети, Fortnite и NVIDIA DRS...".into(),
             ],
         };
 
         let active_plan_name = get_active_power_plan()
             .map(|p| p.name)
             .unwrap_or_else(|| "Windows Default".to_string());
+
+        let detected_nv = inspect_nvidia_potato_state();
+        let initial_potato_lvl = if detected_nv.lod_bias_dx >= 50 {
+            2
+        } else if detected_nv.lod_bias_dx >= 12 {
+            1
+        } else if detected_nv.lod_bias_dx >= 1 {
+            0
+        } else {
+            1
+        };
 
         Self {
             language: lang,
@@ -419,6 +437,11 @@ impl Default for AppState {
 
             fn_diag: inspect_fortnite_state(),
             fn_status_msg: String::new(),
+
+            nv_potato: detected_nv,
+            nv_potato_level: initial_potato_lvl,
+            nv_potato_apply_ini: true,
+            nv_potato_msg: String::new(),
 
             detect_rx: None,
             adapters_rx: None,
@@ -1146,13 +1169,13 @@ impl eframe::App for AppState {
                         .strong(),
                 );
                 ui.label(
-                    egui::RichText::new("v2.2")
+                    egui::RichText::new("v2.3")
                         .font(egui::FontId::proportional(12.0))
                         .color(egui::Color32::from_rgb(0, 200, 255))
                         .strong(),
                 );
                 ui.label(
-                    egui::RichText::new("MAX PING, FPS & INPUT OPTIMIZER")
+                    egui::RichText::new("FORTNITE PRO, POTATO MODE & PING OPTIMIZER")
                         .font(egui::FontId::proportional(11.0))
                         .color(egui::Color32::from_rgb(120, 140, 165)),
                 );
@@ -1295,7 +1318,7 @@ impl eframe::App for AppState {
                 };
 
                 let timer_ms = self.timer_res_current_100ns as f32 / 10000.0;
-                let bot_label = format!("WPing v2.2 • {} • Timer: {:.3}ms", adapter_summary, timer_ms);
+                let bot_label = format!("WPing v2.3 • {} • Timer: {:.3}ms", adapter_summary, timer_ms);
                 ui.label(egui::RichText::new(bot_label).font(egui::FontId::proportional(11.0)).color(egui::Color32::from_rgb(120, 138, 158)));
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2270,6 +2293,151 @@ impl AppState {
                     }
                 }
             });
+
+            ui.add_space(8.0);
+
+            // POTATO MODE CARD (NATIVE NVIDIA PROFILE INSPECTOR ENGINE — nvapi64.dll)
+            ui.group(|ui| {
+                ui.set_width(874.0);
+                ui.horizontal(|ui| {
+                    let pot_hdr = match lang {
+                        Language::Ukrainian => "🥔 POTATO MODE (NVIDIA Profile Inspector Engine — вбудований nvapi64.dll)",
+                        Language::English => "🥔 POTATO MODE (Native NVIDIA Profile Inspector Engine — nvapi64.dll)",
+                        Language::Russian => "🥔 POTATO MODE (NVIDIA Profile Inspector Engine — встроенный nvapi64.dll)",
+                    };
+                    ui.label(egui::RichText::new(pot_hdr).font(egui::FontId::proportional(14.0)).color(egui::Color32::from_rgb(255, 190, 40)).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("🔄").clicked() {
+                            self.nv_potato = inspect_nvidia_potato_state();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+
+                if !self.nv_potato.nvapi_available {
+                    let no_nv = match lang {
+                        Language::Ukrainian => "NVIDIA GPU / nvapi64.dll не знайдено на цьому ПК. Цей режим працює напряму через драйвер NVIDIA (GeForce GTX/RTX).",
+                        Language::English => "NVIDIA GPU / nvapi64.dll not detected on this PC. Native Potato Mode requires an NVIDIA GeForce driver.",
+                        Language::Russian => "NVIDIA GPU / nvapi64.dll не найден на этом ПК. Этот режим работает напрямую через драйвер NVIDIA (GeForce).",
+                    };
+                    ui.label(egui::RichText::new(no_nv).font(egui::FontId::proportional(11.5)).color(egui::Color32::GRAY));
+                } else {
+                    let (state_txt, state_col) = if self.nv_potato.potato_active {
+                        match lang {
+                            Language::Ukrainian => ("● POTATO MODE: АКТИВНО ✔", egui::Color32::from_rgb(0, 235, 160)),
+                            Language::English => ("● POTATO MODE: ACTIVE ✔", egui::Color32::from_rgb(0, 235, 160)),
+                            Language::Russian => ("● POTATO MODE: АКТИВНО ✔", egui::Color32::from_rgb(0, 235, 160)),
+                        }
+                    } else {
+                        match lang {
+                            Language::Ukrainian => ("○ СТАНДАРТНІ ТЕКСТУРИ (ВИМКНЕНО)", egui::Color32::from_rgb(175, 190, 210)),
+                            Language::English => ("○ STANDARD TEXTURES (OFF)", egui::Color32::from_rgb(175, 190, 210)),
+                            Language::Russian => ("○ СТАНДАРТНЫЕ ТЕКСТУРЫ (ВЫКЛ)", egui::Color32::from_rgb(175, 190, 210)),
+                        }
+                    };
+
+                    let lod_float = (self.nv_potato.lod_bias_dx as f32) / 8.0;
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(state_txt).font(egui::FontId::proportional(12.0)).color(state_col).strong());
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "LOD Bias: {:+.3}  |  AA ReplayAll (0x08): {}  |  DriverLOD: {}  |  Quality: {}  |  Power: {}",
+                                lod_float,
+                                if self.nv_potato.aa_replay_all { "ON ✔" } else { "OFF" },
+                                if self.nv_potato.driver_ctrl_lod_off { "Off ✔" } else { "Auto" },
+                                if self.nv_potato.tex_quality_high_perf { "HighPerf ✔" } else { "Default" },
+                                if self.nv_potato.max_power_perf { "MaxPerf ✔" } else { "Default" },
+                            ))
+                            .font(egui::FontId::proportional(11.0))
+                            .color(egui::Color32::from_rgb(200, 225, 245)),
+                        );
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let lvl_lbl = match lang {
+                            Language::Ukrainian => "Рівень мила (LOD):",
+                            Language::English => "Potato Intensity:",
+                            Language::Russian => "Уровень мыла (LOD):",
+                        };
+                        ui.label(egui::RichText::new(lvl_lbl).strong());
+
+                        let p0 = match lang {
+                            Language::Ukrainian => "Pro Lite (+0.125 • Fortnite.nip)",
+                            Language::English => "Pro Lite (+0.125 • Fortnite.nip)",
+                            Language::Russian => "Pro Lite (+0.125 • Fortnite.nip)",
+                        };
+                        let p1 = match lang {
+                            Language::Ukrainian => "Potato Classic (+3.0 LOD • Топ FPS)",
+                            Language::English => "Potato Classic (+3.0 LOD • Best FPS)",
+                            Language::Russian => "Potato Classic (+3.0 LOD • Топ FPS)",
+                        };
+                        let p2 = match lang {
+                            Language::Ukrainian => "Ultra Plasticine (+7.5 LOD • Хардкор)",
+                            Language::English => "Ultra Plasticine (+7.5 LOD • Extreme)",
+                            Language::Russian => "Ultra Plasticine (+7.5 LOD • Хардкор)",
+                        };
+                        ui.selectable_value(&mut self.nv_potato_level, 0, p0);
+                        ui.selectable_value(&mut self.nv_potato_level, 1, p1);
+                        ui.selectable_value(&mut self.nv_potato_level, 2, p2);
+                    });
+
+                    if self.fn_diag.installed {
+                        let ini_chk = match lang {
+                            Language::Ukrainian => "Також знизити графіку в Fortnite GameUserSettings.ini (Тіні=0, Ефекти=0, Трава=Off, з бекапом)",
+                            Language::English => "Also set Fortnite GameUserSettings.ini scalability to minimal (Shadows=0, Effects=0, Grass=Off, with backup)",
+                            Language::Russian => "Также снизить графику в Fortnite GameUserSettings.ini (Тени=0, Эффекты=0, Трава=Off, с бэкапом)",
+                        };
+                        ui.checkbox(&mut self.nv_potato_apply_ini, ini_chk);
+                    }
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let apply_txt = match lang {
+                            Language::Ukrainian => "🥔 УВІМКНУТИ POTATO MODE (БЕЗ ПЕРЕЗАВАНТАЖЕННЯ ПК)",
+                            Language::English => "🥔 ENABLE POTATO MODE (NATIVE NVIDIA DRS)",
+                            Language::Russian => "🥔 ВКЛЮЧИТЬ POTATO MODE (НАПРЯМУЮ В ДРАЙВЕР)",
+                        };
+                        if ui.add(egui::Button::new(egui::RichText::new(apply_txt).color(egui::Color32::BLACK).strong()).fill(egui::Color32::from_rgb(255, 190, 40))).clicked() {
+                            match apply_nvidia_potato_mode(self.nv_potato_level, self.nv_potato_apply_ini) {
+                                Ok(msg) => {
+                                    self.nv_potato_msg = format!("✔ {}", msg);
+                                    self.nv_potato = inspect_nvidia_potato_state();
+                                    self.fn_diag = inspect_fortnite_state();
+                                }
+                                Err(e) => self.nv_potato_msg = format!("✖ {}", e),
+                            }
+                        }
+
+                        let off_txt = match lang {
+                            Language::Ukrainian => "↩ ВИМКНУТИ POTATO MODE (ЗВИЧАЙНІ ТЕКСТУРИ)",
+                            Language::English => "↩ DISABLE POTATO MODE (RESTORE TEXTURES)",
+                            Language::Russian => "↩ ВЫКЛЮЧИТЬ POTATO MODE (ОБЫЧНЫЕ ТЕКСТУРЫ)",
+                        };
+                        if ui.add_enabled(self.nv_potato.profile_found, egui::Button::new(off_txt)).clicked() {
+                            match disable_nvidia_potato_mode() {
+                                Ok(msg) => {
+                                    self.nv_potato_msg = format!("✔ {}", msg);
+                                    self.nv_potato = inspect_nvidia_potato_state();
+                                }
+                                Err(e) => self.nv_potato_msg = format!("✖ {}", e),
+                            }
+                        }
+                    });
+
+                    let note_txt = match lang {
+                        Language::Ukrainian => "ℹ️ Безпечно для EAC / BattlEye (стандартний API NVIDIA DRS). Перезапустіть Fortnite після застосування.",
+                        Language::English => "ℹ️ 100% EAC / BattlEye safe (standard NVIDIA DRS driver profile). Restart Fortnite after applying.",
+                        Language::Russian => "ℹ️ Безопасно для EAC / BattlEye (стандартный API NVIDIA DRS). Перезапустите Fortnite после применения.",
+                    };
+                    ui.label(egui::RichText::new(note_txt).font(egui::FontId::proportional(10.5)).color(egui::Color32::GRAY));
+
+                    if !self.nv_potato_msg.is_empty() {
+                        ui.label(egui::RichText::new(&self.nv_potato_msg).font(egui::FontId::proportional(11.0)).color(egui::Color32::from_rgb(255, 190, 40)));
+                    }
+                }
+            });
         });
     }
 
@@ -2855,7 +3023,7 @@ fn main() -> eframe::Result<()> {
                 .ok();
 
             if let Some(tray_item) = &mut tray {
-                let _ = tray_item.add_label("⚡ WPing v2.2 • Created by Vsqy");
+                let _ = tray_item.add_label("⚡ WPing v2.3 • Created by Vsqy");
                 let _ = tray_item.add_label("───────────────");
 
                 let show_txt = match lang {
