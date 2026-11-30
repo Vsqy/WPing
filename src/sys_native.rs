@@ -776,6 +776,187 @@ pub fn restore_balanced_processes(adjusted: &[(u32, u32)]) {
     }
 }
 
+// ---------------- CPU TOPOLOGY & PER-GAME AFFINITY ENGINE ----------------
+
+#[derive(Clone, Debug, Default)]
+pub struct CpuTopology {
+    pub physical_cores: u32,
+    pub logical_threads: u32,
+    pub all_mask: usize,
+    pub physical_only_mask: usize,
+    pub physical_skip_core0_mask: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SystemLogicalProcessorInfo {
+    processor_mask: usize,
+    relationship: u32,
+    _reserved: [u64; 2],
+}
+
+/// Queries physical cores vs SMT/Hyper-Threading topology via Win32 GetLogicalProcessorInformation.
+pub fn query_cpu_topology() -> CpuTopology {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalProcessorInformation(
+            buf: *mut SystemLogicalProcessorInfo,
+            len: *mut u32,
+        ) -> i32;
+    }
+
+    let mut topo = CpuTopology::default();
+    unsafe {
+        let mut len: u32 = 0;
+        GetLogicalProcessorInformation(std::ptr::null_mut(), &mut len);
+        if len == 0 {
+            return topo;
+        }
+        let item_sz = std::mem::size_of::<SystemLogicalProcessorInfo>();
+        let count = (len as usize) / item_sz;
+        let mut buf = vec![
+            SystemLogicalProcessorInfo {
+                processor_mask: 0,
+                relationship: 0,
+                _reserved: [0; 2],
+            };
+            count
+        ];
+        if GetLogicalProcessorInformation(buf.as_mut_ptr(), &mut len) == 0 {
+            return topo;
+        }
+        let actual = (len as usize) / item_sz;
+        for entry in buf.iter().take(actual) {
+            if entry.relationship == 0 && entry.processor_mask != 0 {
+                topo.physical_cores += 1;
+                topo.logical_threads += entry.processor_mask.count_ones();
+                topo.all_mask |= entry.processor_mask;
+                let primary_bit = entry.processor_mask & entry.processor_mask.wrapping_neg();
+                topo.physical_only_mask |= primary_bit;
+            }
+        }
+    }
+
+    topo.physical_skip_core0_mask = if topo.physical_cores >= 4 && topo.physical_only_mask != 0 {
+        let first_bit = topo.physical_only_mask & topo.physical_only_mask.wrapping_neg();
+        topo.physical_only_mask & !first_bit
+    } else {
+        topo.physical_only_mask
+    };
+
+    topo
+}
+
+fn find_process_pid_by_exe(exe_name: &str) -> Option<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE || snapshot == 0 {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                let null_pos = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..null_pos]);
+                if name.eq_ignore_ascii_case(exe_name) {
+                    found = Some(entry.th32ProcessID);
+                    break;
+                }
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
+
+/// Applies CPU affinity mask to a running game process.
+/// mode: 0 = All Threads, 1 = Physical Cores Only (No SMT/HT), 2 = Physical Cores skipping Core 0.
+/// Returns (pid, applied_mask, previous_mask) on success.
+pub fn apply_game_cpu_affinity(game_exe: &str, mode: u8) -> Result<(u32, usize, usize), String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetProcessAffinityMask(
+            hProcess: isize,
+            lpProcessAffinityMask: *mut usize,
+            lpSystemAffinityMask: *mut usize,
+        ) -> i32;
+        fn SetProcessAffinityMask(hProcess: isize, dwProcessAffinityMask: usize) -> i32;
+    }
+
+    let pid = find_process_pid_by_exe(game_exe)
+        .ok_or_else(|| format!("NOT_RUNNING:{}", game_exe))?;
+
+    let topo = query_cpu_topology();
+    let desired = match mode {
+        1 => topo.physical_only_mask,
+        2 => topo.physical_skip_core0_mask,
+        _ => topo.all_mask,
+    };
+    if desired == 0 {
+        return Err("CPU topology unavailable".into());
+    }
+
+    unsafe {
+        let h = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, 0, pid);
+        if h == 0 {
+            return Err("ACCESS_DENIED".into());
+        }
+
+        let mut old_mask: usize = 0;
+        let mut sys_mask: usize = 0;
+        let ok_get = GetProcessAffinityMask(h, &mut old_mask, &mut sys_mask);
+        let target_mask = if ok_get != 0 && sys_mask != 0 {
+            let masked = desired & sys_mask;
+            if masked != 0 { masked } else { sys_mask }
+        } else {
+            desired
+        };
+
+        let ok_set = SetProcessAffinityMask(h, target_mask);
+        CloseHandle(h);
+
+        if ok_set == 0 {
+            return Err("SET_AFFINITY_FAILED".into());
+        }
+
+        Ok((pid, target_mask, old_mask))
+    }
+}
+
+pub fn restore_game_cpu_affinity(pid: u32, old_mask: usize) -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetProcessAffinityMask(hProcess: isize, dwProcessAffinityMask: usize) -> i32;
+    }
+    if pid == 0 || old_mask == 0 {
+        return false;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+        if h == 0 {
+            return false;
+        }
+        let ok = SetProcessAffinityMask(h, old_mask) != 0;
+        CloseHandle(h);
+        ok
+    }
+}
+
 // ---------------- WINDOWS POWER PLAN MANAGER ----------------
 
 pub fn list_power_plans() -> Vec<PowerPlanInfo> {
@@ -1940,6 +2121,15 @@ mod tests {
             let st_off = inspect_nvidia_potato_state();
             assert!(!st_off.potato_active);
         }
+    }
+
+    #[test]
+    fn cpu_topology_query_is_consistent() {
+        let topo = query_cpu_topology();
+        assert!(topo.physical_cores > 0);
+        assert!(topo.logical_threads >= topo.physical_cores);
+        assert_eq!(topo.physical_only_mask.count_ones(), topo.physical_cores);
+        assert_eq!(topo.all_mask.count_ones(), topo.logical_threads);
     }
 }
 

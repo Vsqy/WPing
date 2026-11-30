@@ -18,15 +18,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 use sys_native::{
     activate_power_plan, activate_ultimate_or_high_perf, apply_filterkeys,
-    apply_nvidia_potato_mode, balance_processes_for_gaming, clean_ram_and_standby,
-    disable_05ms_timer, disable_filterkeys, disable_nvidia_potato_mode, discover_optimal_mtu,
-    enable_05ms_timer, flush_dns_and_arp_cache, get_active_power_plan, inspect_fortnite_state,
-    inspect_nvidia_potato_state, inspect_windows_visual_fx, is_mouse_accel_enabled, is_user_admin,
-    native_icmp_ping, optimize_fortnite_config, query_filterkeys, query_memory_stats,
-    query_timer_resolution, resolve_ipv4, restart_as_admin, restore_balanced_processes,
-    restore_fortnite_config, scan_for_games, set_fortnite_mesh_quality,
+    apply_game_cpu_affinity, apply_nvidia_potato_mode, balance_processes_for_gaming,
+    clean_ram_and_standby, disable_05ms_timer, disable_filterkeys, disable_nvidia_potato_mode,
+    discover_optimal_mtu, enable_05ms_timer, flush_dns_and_arp_cache, get_active_power_plan,
+    inspect_fortnite_state, inspect_nvidia_potato_state, inspect_windows_visual_fx,
+    is_mouse_accel_enabled, is_user_admin, native_icmp_ping, optimize_fortnite_config,
+    query_cpu_topology, query_filterkeys, query_memory_stats, query_timer_resolution,
+    resolve_ipv4, restart_as_admin, restore_balanced_processes, restore_fortnite_config,
+    restore_game_cpu_affinity, scan_for_games, set_fortnite_mesh_quality,
     set_fortnite_minimal_graphics, set_fortnite_render_mode, set_fortnite_resolution_quality,
-    set_mouse_accel, set_wifi_scan_enabled, set_windows_visual_fx, DetectedGame,
+    set_mouse_accel, set_wifi_scan_enabled, set_windows_visual_fx, CpuTopology, DetectedGame,
     FortniteDiagnostics, GameDefinition, IcmpProber, MemoryStats, NvidiaPotatoStatus,
     WindowsVisualFxState,
 };
@@ -225,6 +226,13 @@ struct AppState {
     // Windows Visual FX & Transparency Offload (DWM / GPU)
     win_visual_fx: WindowsVisualFxState,
     win_fx_msg: String,
+
+    // Per-Game CPU Affinity (Physical Cores / No SMT)
+    cpu_topo: CpuTopology,
+    game_affinity_mode: u8,
+    auto_apply_game_affinity: bool,
+    saved_game_affinity: Option<(u32, usize)>,
+    game_affinity_msg: String,
 
     // Async Receivers
     detect_rx: Option<mpsc::Receiver<Option<DetectedGame>>>,
@@ -451,6 +459,12 @@ impl Default for AppState {
             win_visual_fx: inspect_windows_visual_fx(),
             win_fx_msg: String::new(),
 
+            cpu_topo: query_cpu_topology(),
+            game_affinity_mode: 1,
+            auto_apply_game_affinity: false,
+            saved_game_affinity: None,
+            game_affinity_msg: String::new(),
+
             detect_rx: None,
             adapters_rx: None,
 
@@ -630,6 +644,9 @@ impl AppState {
             let active_pid = self.detected_game.as_ref().map(|g| g.pid);
             self.adjusted_bg_pids = balance_processes_for_gaming(active_pid);
         }
+        if self.auto_apply_game_affinity && self.game_affinity_mode > 0 {
+            self.apply_selected_game_affinity(self.game_affinity_mode);
+        }
         if self.auto_wifi_antiscan {
             if let Some(a) = self.adapters.get(self.selected_adapter_idx) {
                 let d_low = a.description.to_lowercase();
@@ -646,9 +663,70 @@ impl AppState {
         }
     }
 
+    fn apply_selected_game_affinity(&mut self, mode: u8) {
+        let lang = self.language;
+        let target_exe = self
+            .detected_game
+            .as_ref()
+            .map(|g| g.exe.clone())
+            .unwrap_or_else(|| self.supported_games[self.selected_game].exe.to_string());
+
+        match apply_game_cpu_affinity(&target_exe, mode) {
+            Ok((pid, applied_mask, old_mask)) => {
+                if mode > 0 && self.saved_game_affinity.is_none() {
+                    self.saved_game_affinity = Some((pid, old_mask));
+                } else if mode == 0 {
+                    self.saved_game_affinity = None;
+                }
+                let cores = applied_mask.count_ones();
+                self.game_affinity_msg = match lang {
+                    Language::Ukrainian => format!(
+                        "✔ {} (PID {}): прив'язано до {} потоків (0x{:X})",
+                        target_exe, pid, cores, applied_mask
+                    ),
+                    Language::English => format!(
+                        "✔ {} (PID {}): bound to {} threads (0x{:X})",
+                        target_exe, pid, cores, applied_mask
+                    ),
+                    Language::Russian => format!(
+                        "✔ {} (PID {}): привязано к {} потокам (0x{:X})",
+                        target_exe, pid, cores, applied_mask
+                    ),
+                };
+            }
+            Err(e) if e.starts_with("NOT_RUNNING:") => {
+                self.game_affinity_msg = match lang {
+                    Language::Ukrainian => format!("⚠ Запустіть {} спочатку, щоб прив'язати ядра", target_exe),
+                    Language::English => format!("⚠ Launch {} first to bind CPU cores", target_exe),
+                    Language::Russian => format!("⚠ Запустите {} сначала, чтобы привязать ядра", target_exe),
+                };
+            }
+            Err(e) if e == "ACCESS_DENIED" => {
+                self.game_affinity_msg = match lang {
+                    Language::Ukrainian => format!(
+                        "⚠ Немає доступу до {}: запустіть WPing як Адмін (або античіт EAC/Vanguard блокує зміну ядер)",
+                        target_exe
+                    ),
+                    Language::English => format!(
+                        "⚠ Access denied to {}: run WPing as Admin (or EAC/Vanguard kernel anti-cheat blocks affinity)",
+                        target_exe
+                    ),
+                    Language::Russian => format!(
+                        "⚠ Нет доступа к {}: запустите WPing от Админа (или античит EAC/Vanguard блокирует смену ядер)",
+                        target_exe
+                    ),
+                };
+            }
+            Err(e) => {
+                self.game_affinity_msg = format!("✖ {}", e);
+            }
+        }
+    }
+
     fn stop_boost_session(&mut self) {
         if !self.is_boosted
             && self.adjusted_bg_pids.is_empty()
+            && self.saved_game_affinity.is_none()
             && self.saved_power_plan_guid.is_none()
             && self.wifi_scan_disabled_adapter.is_none()
         {
@@ -665,6 +743,9 @@ impl AppState {
         if !self.adjusted_bg_pids.is_empty() {
             restore_balanced_processes(&self.adjusted_bg_pids);
             self.adjusted_bg_pids.clear();
+        }
+        if let Some((pid, old_mask)) = self.saved_game_affinity.take() {
+            let _ = restore_game_cpu_affinity(pid, old_mask);
         }
         if let Some(wlan_name) = self.wifi_scan_disabled_adapter.take() {
             let _ = set_wifi_scan_enabled(&wlan_name, true);
@@ -2249,6 +2330,102 @@ impl AppState {
                         }
                     });
                 });
+
+                // Per-Game CPU Affinity Binding (Physical Cores Only / Even Threads — Process Lasso replacement)
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                let target_exe = self
+                    .detected_game
+                    .as_ref()
+                    .map(|g| g.exe.as_str())
+                    .unwrap_or(self.supported_games[self.selected_game].exe);
+
+                let cpu_hdr = match lang {
+                    Language::Ukrainian => format!(
+                        "⚙ Прив'язка потоків CPU для {} ({} фіз. ядер / {} потоків • Фіз. маска: 0x{:X}):",
+                        target_exe,
+                        self.cpu_topo.physical_cores,
+                        self.cpu_topo.logical_threads,
+                        self.cpu_topo.physical_only_mask
+                    ),
+                    Language::English => format!(
+                        "⚙ Game CPU Core Affinity for {} ({} phys cores / {} threads • Mask: 0x{:X}):",
+                        target_exe,
+                        self.cpu_topo.physical_cores,
+                        self.cpu_topo.logical_threads,
+                        self.cpu_topo.physical_only_mask
+                    ),
+                    Language::Russian => format!(
+                        "⚙ Привязка потоков CPU для {} ({} физ. ядер / {} потоков • Маска: 0x{:X}):",
+                        target_exe,
+                        self.cpu_topo.physical_cores,
+                        self.cpu_topo.logical_threads,
+                        self.cpu_topo.physical_only_mask
+                    ),
+                };
+                ui.label(egui::RichText::new(cpu_hdr).font(egui::FontId::proportional(11.5)).color(egui::Color32::from_rgb(200, 225, 245)).strong());
+
+                ui.horizontal(|ui| {
+                    let (m0, m1, m2) = match lang {
+                        Language::Ukrainian => (
+                            "Всі потоки",
+                            "Тільки фіз. ядра (парні / без SMT)",
+                            "Фіз. ядра без CPU 0",
+                        ),
+                        Language::English => (
+                            "All Threads",
+                            "Physical Cores Only (No SMT)",
+                            "Physical (Skip Core 0)",
+                        ),
+                        Language::Russian => (
+                            "Все потоки",
+                            "Только физ. ядра (чётные / без SMT)",
+                            "Физ. ядра без CPU 0",
+                        ),
+                    };
+                    ui.selectable_value(&mut self.game_affinity_mode, 0, m0);
+                    ui.selectable_value(&mut self.game_affinity_mode, 1, m1);
+                    ui.selectable_value(&mut self.game_affinity_mode, 2, m2);
+
+                    let apply_aff_txt = match lang {
+                        Language::Ukrainian => "⚡ Прив'язати зараз",
+                        Language::English => "⚡ Bind Cores Now",
+                        Language::Russian => "⚡ Привязать сейчас",
+                    };
+                    if ui.add(egui::Button::new(egui::RichText::new(apply_aff_txt).color(egui::Color32::BLACK).strong()).fill(egui::Color32::from_rgb(0, 215, 255))).clicked() {
+                        self.apply_selected_game_affinity(self.game_affinity_mode);
+                    }
+
+                    let rst_aff_txt = match lang {
+                        Language::Ukrainian => "↩ Всі ядра",
+                        Language::English => "↩ Reset All",
+                        Language::Russian => "↩ Все ядра",
+                    };
+                    if ui.button(rst_aff_txt).clicked() {
+                        self.apply_selected_game_affinity(0);
+                    }
+                });
+
+                let auto_aff_lbl = match lang {
+                    Language::Ukrainian => "Автоматично прив'язувати ядра гри при старті бусту (і повертати при зупинці)",
+                    Language::English => "Auto-bind game CPU cores on Boost start (and restore on Stop)",
+                    Language::Russian => "Автоматически привязывать ядра игры при старте буста (и возвращать при остановке)",
+                };
+                ui.checkbox(&mut self.auto_apply_game_affinity, auto_aff_lbl);
+
+                if !self.game_affinity_msg.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&self.game_affinity_msg)
+                            .font(egui::FontId::proportional(11.0))
+                            .color(if self.game_affinity_msg.starts_with('✔') {
+                                egui::Color32::from_rgb(0, 235, 160)
+                            } else {
+                                egui::Color32::from_rgb(255, 190, 40)
+                            }),
+                    );
+                }
             });
 
             ui.add_space(8.0);
