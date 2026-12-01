@@ -33,7 +33,7 @@ use sys_native::{
 };
 use tray_item::{IconSource, TrayItem};
 
-const APP_WINDOW_TITLE: &str = "WPing v2.2.1 - Fortnite, Potato Mode, Ping & FPS Optimizer";
+const APP_WINDOW_TITLE: &str = "WPing v2.2.2 - Fortnite, Potato Mode, Ping & FPS Optimizer";
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -276,13 +276,13 @@ impl Default for AppState {
 
         let initial_logs = match lang {
             Language::Ukrainian => vec![
-                "WPing v2.2.1 готовий. Сканування мережі, Fortnite та NVIDIA DRS...".into(),
+                "WPing v2.2.2 готовий. Сканування мережі, Fortnite та NVIDIA DRS...".into(),
             ],
             Language::English => vec![
-                "WPing v2.2.1 ready. Scanning network stack, Fortnite & NVIDIA DRS...".into(),
+                "WPing v2.2.2 ready. Scanning network stack, Fortnite & NVIDIA DRS...".into(),
             ],
             Language::Russian => vec![
-                "WPing v2.2.1 готов. Сканирование сети, Fortnite и NVIDIA DRS...".into(),
+                "WPing v2.2.2 готов. Сканирование сети, Fortnite и NVIDIA DRS...".into(),
             ],
         };
 
@@ -1254,7 +1254,7 @@ impl eframe::App for AppState {
                         .strong(),
                 );
                 ui.label(
-                    egui::RichText::new("v2.2.1")
+                    egui::RichText::new("v2.2.2")
                         .font(egui::FontId::proportional(12.0))
                         .color(egui::Color32::from_rgb(0, 200, 255))
                         .strong(),
@@ -1403,7 +1403,7 @@ impl eframe::App for AppState {
                 };
 
                 let timer_ms = self.timer_res_current_100ns as f32 / 10000.0;
-                let bot_label = format!("WPing v2.2.1 • {} • Timer: {:.3}ms", adapter_summary, timer_ms);
+                let bot_label = format!("WPing v2.2.2 • {} • Timer: {:.3}ms", adapter_summary, timer_ms);
                 ui.label(egui::RichText::new(bot_label).font(egui::FontId::proportional(11.0)).color(egui::Color32::from_rgb(120, 138, 158)));
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3495,7 +3495,7 @@ fn main() -> eframe::Result<()> {
                 .ok();
 
             if let Some(tray_item) = &mut tray {
-                let _ = tray_item.add_label("⚡ WPing v2.2.1 • Created by Vsqy");
+                let _ = tray_item.add_label("⚡ WPing v2.2.2 • Created by Vsqy");
                 let _ = tray_item.add_label("───────────────");
 
                 let show_txt = match lang {
