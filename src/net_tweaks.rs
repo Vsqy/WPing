@@ -472,7 +472,7 @@ pub fn apply_mtu_to_adapter(adapter_name: &str, mtu: u16, is_admin: bool) -> Vec
     let safe_name = adapter_name.replace('"', "");
     let ps = format!(
         "$jp = Get-NetAdapterAdvancedProperty -Name '{}' -RegistryKeyword '*JumboPacket' -ErrorAction SilentlyContinue\r\n\
-         if ($jp -and $jp.DefaultRegistryValue) {{ Set-NetAdapterAdvancedProperty -Name '{}' -RegistryKeyword '*JumboPacket' -RegistryValue $jp.DefaultRegistryValue -ErrorAction SilentlyContinue }}\r\n\
+         if ($jp -and $jp.DefaultRegistryValue -and $jp.RegistryValue[0] -ne $jp.DefaultRegistryValue[0]) {{ Set-NetAdapterAdvancedProperty -Name '{}' -RegistryKeyword '*JumboPacket' -RegistryValue $jp.DefaultRegistryValue -NoRestart -ErrorAction SilentlyContinue }}\r\n\
          netsh interface ipv4 set subinterface \"{}\" mtu={} store=persistent | Out-Null\r\n\
          Log '✔ Disabled Jumbo Frames & set clean MTU={} on {}'\r\n",
         a, a, safe_name, mtu, mtu, a
@@ -545,7 +545,7 @@ pub fn apply_selected_tweaks(opts: &TweakOptions, adapter_name: &str, game_exe: 
              netsh int tcp set global timestamps=disabled | Out-Null\r\n\
              netsh int tcp set global rsc=disabled | Out-Null\r\n\
              Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Disabled -PacketCoalescingFilter Disabled -ErrorAction SilentlyContinue\r\n\
-             Disable-NetAdapterRsc -Name * -ErrorAction SilentlyContinue\r\n\
+             Disable-NetAdapterRsc -Name * -NoRestart -ErrorAction SilentlyContinue\r\n\
              netsh int tcp set supplemental template=custom | Out-Null\r\n\
              cmd /c \"netsh int tcp set supplemental custom minrto=20 icw=16 congestionprovider=bbr2 enablecwndrestart=disabled delayedacktimeout=10 delayedackfrequency=1 rack=enabled taillossprobe=enabled\" 2>$null | Out-Null\r\n\
              if ($LASTEXITCODE -ne 0) {\r\n\
@@ -570,11 +570,14 @@ pub fn apply_selected_tweaks(opts: &TweakOptions, adapter_name: &str, game_exe: 
              reg add 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters' /v NegativeCacheTime /t REG_DWORD /d 0 /f | Out-Null\r\n\
              if ('{}' -ne '') {{\r\n\
                  $jp = Get-NetAdapterAdvancedProperty -Name '{}' -RegistryKeyword '*JumboPacket' -ErrorAction SilentlyContinue\r\n\
-                 if ($jp -and $jp.DefaultRegistryValue) {{ Set-NetAdapterAdvancedProperty -Name '{}' -RegistryKeyword '*JumboPacket' -RegistryValue $jp.DefaultRegistryValue -ErrorAction SilentlyContinue }}\r\n\
-                 netsh interface ipv4 set subinterface \"{}\" mtu=1500 store=persistent | Out-Null\r\n\
+                 if ($jp -and $jp.DefaultRegistryValue -and $jp.RegistryValue[0] -ne $jp.DefaultRegistryValue[0]) {{ Set-NetAdapterAdvancedProperty -Name '{}' -RegistryKeyword '*JumboPacket' -RegistryValue $jp.DefaultRegistryValue -NoRestart -ErrorAction SilentlyContinue }}\r\n\
+                 $curIf = Get-NetIPInterface -InterfaceAlias '{}' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1\r\n\
+                 if ($curIf -and $curIf.NlMtu -gt 1500) {{\r\n\
+                     netsh interface ipv4 set subinterface \"{}\" mtu=1500 store=persistent | Out-Null\r\n\
+                 }}\r\n\
              }}\r\n\
-             Log '✔ Winsock AFD Fast-Path, IPv4-First (No IPv6 Stall), Jumbo Off & Clean MTU=1500'\r\n",
-            a, a, a, safe_name
+             Log '✔ Winsock AFD Fast-Path, IPv4-First (No IPv6 Stall) & Jumbo Frames Check (Safe MTU)'\r\n",
+            a, a, a, a, safe_name
         ));
     }
 
@@ -633,14 +636,21 @@ pub fn apply_selected_tweaks(opts: &TweakOptions, adapter_name: &str, game_exe: 
             "netsh int tcp set global rss=enabled | Out-Null\r\n\
              netsh int ip set global taskoffload=enabled | Out-Null\r\n\
              Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Virtual -eq $false } | ForEach-Object {\r\n\
-                 Enable-NetAdapterRss -Name $_.Name -ErrorAction SilentlyContinue\r\n\
-                 Disable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue\r\n\
-                 foreach ($kw in @('*InterruptModeration','*EEE','AdvancedEEE','EnableGreenEthernet','*FlowControl','GigaLite','PowerSavingMode','S5WakeOnLan','*PMARPOffload','*PMNSOffload','*WakeOnMagicPacket','*WakeOnPattern')) {\r\n\
-                     Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword $kw -RegistryValue 0 -ErrorAction SilentlyContinue\r\n\
+                 $isWifi = ($_.InterfaceDescription -match 'Wi-Fi|Wireless|802\\.11|WLAN') -or ($_.Name -match 'Wi-Fi|WLAN|Wireless');\r\n\
+                 Enable-NetAdapterRss -Name $_.Name -NoRestart -ErrorAction SilentlyContinue\r\n\
+                 if (-not $isWifi) {\r\n\
+                     Disable-NetAdapterPowerManagement -Name $_.Name -NoRestart -ErrorAction SilentlyContinue\r\n\
+                 }\r\n\
+                 $kws = if ($isWifi) { @('*InterruptModeration','*EEE') } else { @('*InterruptModeration','*EEE','AdvancedEEE','EnableGreenEthernet','*FlowControl','GigaLite','PowerSavingMode','S5WakeOnLan','*PMARPOffload','*PMNSOffload','*WakeOnMagicPacket','*WakeOnPattern') };\r\n\
+                 foreach ($kw in $kws) {\r\n\
+                     $prop = Get-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword $kw -ErrorAction SilentlyContinue;\r\n\
+                     if ($prop -and $prop.RegistryValue -and [string]$prop.RegistryValue[0] -ne '0') {\r\n\
+                         Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword $kw -RegistryValue 0 -NoRestart -ErrorAction SilentlyContinue\r\n\
+                     }\r\n\
                  }\r\n\
              }\r\n\
              ipconfig /flushdns | Out-Null\r\n\
-             Log '✔ NIC Driver: InterruptModeration=Off, GigaLite=Off, EEE=Off, FlowControl=Off, RSS=On'\r\n",
+             Log '✔ NIC Driver Tuned (No-Drop Mode): InterruptMod=Off, EEE=Off, RSS=On'\r\n",
         );
     }
 
@@ -708,7 +718,7 @@ pub fn rollback_default_tweaks(adapter_name: &str, game_exe: &str, is_admin: boo
          }}\r\n\
          netsh int tcp set global rsc=enabled timestamps=disabled | Out-Null\r\n\
          Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Enabled -PacketCoalescingFilter Default -ErrorAction SilentlyContinue\r\n\
-         Enable-NetAdapterRsc -Name * -ErrorAction SilentlyContinue\r\n\
+         Enable-NetAdapterRsc -Name * -NoRestart -ErrorAction SilentlyContinue\r\n\
          netsh int tcp set supplemental template=internet | Out-Null\r\n\
          Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' -Name 'IgnorePushBitOnReceives' -ErrorAction SilentlyContinue\r\n\
          Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' -Name 'DynamicSendBufferDisable' -ErrorAction SilentlyContinue\r\n\
@@ -728,8 +738,8 @@ pub fn rollback_default_tweaks(adapter_name: &str, game_exe: &str, is_admin: boo
              Set-DnsClientServerAddress -InterfaceAlias '{}' -ResetServerAddresses -ErrorAction SilentlyContinue\r\n\
          }}\r\n\
          Get-NetAdapter | Where-Object {{ $_.Status -eq 'Up' }} | ForEach-Object {{\r\n\
-             Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword '*InterruptModeration' -RegistryValue 1 -ErrorAction SilentlyContinue\r\n\
-             Enable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue\r\n\
+             Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword '*InterruptModeration' -RegistryValue 1 -NoRestart -ErrorAction SilentlyContinue\r\n\
+             Enable-NetAdapterPowerManagement -Name $_.Name -NoRestart -ErrorAction SilentlyContinue\r\n\
          }}\r\n\
          reg add 'HKCU\\System\\GameConfigStore' /v GameDVR_Enabled /t REG_DWORD /d 1 /f | Out-Null\r\n\
          reg delete 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR' /v AllowGameDVR /f 2>$null | Out-Null\r\n\

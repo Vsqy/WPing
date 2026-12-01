@@ -657,10 +657,6 @@ impl AppState {
                 }
             }
         }
-        // Automatically fix detected Windows network bottlenecks when running elevated
-        if self.is_admin && self.health.loaded && self.health.issue_count > 0 && !self.tweaks_busy {
-            self.run_one_click_max_ping_fix();
-        }
     }
 
     fn apply_selected_game_affinity(&mut self, mode: u8) {

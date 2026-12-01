@@ -83,22 +83,32 @@ netsh int tcp set supplemental template=custom >nul
 netsh int tcp set supplemental custom minrto=20 icw=16 congestionprovider=bbr2 enablecwndrestart=disabled delayedacktimeout=10 delayedackfrequency=1 rack=enabled taillossprobe=enabled >nul 2>&1 || netsh int tcp set supplemental custom minrto=20 icw=16 congestionprovider=ctcp enablecwndrestart=disabled delayedacktimeout=10 delayedackfrequency=1 rack=enabled taillossprobe=enabled >nul 2>&1
 powershell -NoProfile -Command "
 Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Disabled -PacketCoalescingFilter Disabled -ErrorAction SilentlyContinue;
-Disable-NetAdapterRsc -Name * -ErrorAction SilentlyContinue;
+Disable-NetAdapterRsc -Name * -NoRestart -ErrorAction SilentlyContinue;
 Set-NetTCPSetting -SettingName InternetCustom -MinRtoMs 20 -DelayedAckTimeoutMs 10 -DelayedAckFrequency 1 -InitialRtoMs 300 -ScalingHeuristics Disabled -EcnCapability Disabled -ErrorAction SilentlyContinue;
 "
 
-echo [*] 4. Fixing Jumbo Frames (MTU=1500) ^& Deep NIC Driver Latency Tuning...
+echo [*] 4. Fixing Jumbo Frames (Safe MTU) ^& Deep NIC Driver Latency Tuning (No-Drop)...
 powershell -NoProfile -Command "
 $chosen = '%~1';
 Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Virtual -eq $false } | ForEach-Object {
-    Enable-NetAdapterRss -Name $_.Name -ErrorAction SilentlyContinue;
-    Disable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue;
-    $jp = Get-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword '*JumboPacket' -ErrorAction SilentlyContinue;
-    if ($jp -and $jp.DefaultRegistryValue) { Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword '*JumboPacket' -RegistryValue $jp.DefaultRegistryValue -ErrorAction SilentlyContinue }
-    foreach ($kw in @('*InterruptModeration','*EEE','AdvancedEEE','EnableGreenEthernet','*FlowControl','GigaLite','PowerSavingMode','S5WakeOnLan','*PMARPOffload','*PMNSOffload','*WakeOnMagicPacket','*WakeOnPattern')) {
-        Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword $kw -RegistryValue 0 -ErrorAction SilentlyContinue;
+    $isWifi = ($_.InterfaceDescription -match 'Wi-Fi|Wireless|802\.11|WLAN') -or ($_.Name -match 'Wi-Fi|WLAN|Wireless');
+    Enable-NetAdapterRss -Name $_.Name -NoRestart -ErrorAction SilentlyContinue;
+    if (-not $isWifi) {
+        Disable-NetAdapterPowerManagement -Name $_.Name -NoRestart -ErrorAction SilentlyContinue;
     }
-    netsh interface ipv4 set subinterface \"$($_.Name)\" mtu=1500 store=persistent | Out-Null;
+    $jp = Get-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword '*JumboPacket' -ErrorAction SilentlyContinue;
+    if ($jp -and $jp.DefaultRegistryValue -and $jp.RegistryValue[0] -ne $jp.DefaultRegistryValue[0]) { Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword '*JumboPacket' -RegistryValue $jp.DefaultRegistryValue -NoRestart -ErrorAction SilentlyContinue }
+    $kws = if ($isWifi) { @('*InterruptModeration','*EEE') } else { @('*InterruptModeration','*EEE','AdvancedEEE','EnableGreenEthernet','*FlowControl','GigaLite','PowerSavingMode','S5WakeOnLan','*PMARPOffload','*PMNSOffload','*WakeOnMagicPacket','*WakeOnPattern') };
+    foreach ($kw in $kws) {
+        $prop = Get-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword $kw -ErrorAction SilentlyContinue;
+        if ($prop -and $prop.RegistryValue -and [string]$prop.RegistryValue[0] -ne '0') {
+            Set-NetAdapterAdvancedProperty -Name $_.Name -RegistryKeyword $kw -RegistryValue 0 -NoRestart -ErrorAction SilentlyContinue;
+        }
+    }
+    $curIf = Get-NetIPInterface -InterfaceAlias $_.Name -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1;
+    if ($curIf -and $curIf.NlMtu -gt 1500) {
+        netsh interface ipv4 set subinterface \"$($_.Name)\" mtu=1500 store=persistent | Out-Null;
+    }
 }
 if ($chosen -and (Get-NetAdapter -Name $chosen -ErrorAction SilentlyContinue)) {
     Set-NetIPInterface -InterfaceAlias $chosen -AutomaticMetric Disabled -InterfaceMetric 5 -ErrorAction SilentlyContinue;
