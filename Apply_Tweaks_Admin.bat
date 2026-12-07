@@ -27,7 +27,7 @@ if '%errorlevel%' NEQ '0' (
 :--------------------------------------
 
 echo ========================================================
-echo   WPing v2.3.0 - Max Ping, CTCP, NIC ^& FPS Fix
+echo   WPing v3.0.0 - Max Ping, CTCP, NIC ^& FPS Fix
 echo   Created by Vsqy
 echo ========================================================
 echo.

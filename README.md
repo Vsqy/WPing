@@ -1,4 +1,4 @@
-# ⚡ WPing v2.3.0 — Fortnite Pro, Potato Mode, Ping & FPS Optimizer
+# ⚡ WPing v3.0.0 — Fortnite Pro, Potato Mode, Ping & FPS Optimizer
 > **Created by Vsqy**
 
 An ultra-fast, lightweight network routing, kernel latency, and FPS optimizer for competitive online gaming, built natively with **Rust** (~60 MB RAM, 0% CPU overhead).
