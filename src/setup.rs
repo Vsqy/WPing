@@ -1,71 +1,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![allow(
+    clippy::needless_borrows_for_generic_args,
+    clippy::collapsible_if,
+    clippy::collapsible_else_if,
+    clippy::field_reassign_with_default,
+    clippy::manual_c_str_literals,
+    clippy::manual_dangling_ptr,
+    clippy::manual_div_ceil,
+    clippy::manual_is_multiple_of,
+    clippy::unnecessary_map_or,
+    clippy::upper_case_acronyms,
+    clippy::missing_transmute_annotations
+)]
 
+mod common;
+
+use common::{configure_egui_context, detect_system_language, ensure_admin_or_exit, load_window_icon, to_wide_null, wide_eq_ignore_ascii_case, Language, APP_VERSION, CREATE_NO_WINDOW};
 use eframe::egui;
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const CREATE_NO_WINDOW: u32 = 0x08000000;
-const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const UNINSTALL_REG_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WPing";
 
 static WPING_EXE_BYTES: &[u8] = include_bytes!("../target/release/wping.exe");
 static README_BYTES: &[u8] = include_bytes!("../README.md");
 static ADMIN_BAT_BYTES: &[u8] = include_bytes!("../Apply_Tweaks_Admin.bat");
-
-#[derive(PartialEq, Clone, Copy, Debug)]
-enum Language {
-    Ukrainian,
-    English,
-    Russian,
-}
-
-impl Language {
-    fn label(&self) -> &'static str {
-        match self {
-            Language::Ukrainian => "🇺🇦 UA",
-            Language::English => "🇬🇧 EN",
-            Language::Russian => "🇷🇺 RU",
-        }
-    }
-}
-
-fn detect_system_language() -> Language {
-    extern "system" {
-        fn GetUserDefaultUILanguage() -> u16;
-        fn GetUserDefaultLocaleName(lpLocaleName: *mut u16, cchLocaleName: i32) -> i32;
-    }
-
-    unsafe {
-        let mut buf = [0u16; 32];
-        let len = GetUserDefaultLocaleName(buf.as_mut_ptr(), 32);
-        if len > 0 {
-            let locale = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
-            if locale.starts_with("uk") {
-                return Language::Ukrainian;
-            } else if locale.starts_with("ru") {
-                return Language::Russian;
-            } else if locale.starts_with("en") {
-                return Language::English;
-            }
-        }
-
-        let lang_id = GetUserDefaultUILanguage();
-        let primary = lang_id & 0x03FF;
-        if primary == 0x22 {
-            return Language::Ukrainian;
-        } else if primary == 0x19 {
-            return Language::Russian;
-        }
-    }
-
-    Language::English
-}
-
-fn to_wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 fn reg_read_hkcu_sz(subkey: &str, value_name: &str) -> Option<String> {
     #[link(name = "advapi32")]
@@ -328,13 +289,7 @@ fn stop_running_wping_processes() -> Result<bool, String> {
         if Process32FirstW(snap, &mut entry) != 0 {
             loop {
                 if entry.th32ProcessID != self_pid {
-                    let len = entry
-                        .szExeFile
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(entry.szExeFile.len());
-                    let exe_name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                    if exe_name.eq_ignore_ascii_case("WPing.exe") {
+                    if wide_eq_ignore_ascii_case(&entry.szExeFile, "WPing.exe") {
                         let h = OpenProcess(
                             PROCESS_TERMINATE | SYNCHRONIZE,
                             0,
@@ -519,13 +474,6 @@ impl Default for SetupApp {
 
 impl eframe::App for SetupApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let mut style = (*ctx.style()).clone();
-        style.visuals.dark_mode = true;
-        style.visuals.override_text_color = Some(egui::Color32::from_rgb(220, 230, 242));
-        style.visuals.window_fill = egui::Color32::from_rgb(15, 18, 24);
-        style.visuals.panel_fill = egui::Color32::from_rgb(20, 24, 32);
-        ctx.set_style(style);
-
         // Live-sync update vs fresh install mode whenever the target path changes.
         if self.install_dir != self.last_checked_dir {
             self.last_checked_dir = self.install_dir.clone();
@@ -1062,15 +1010,14 @@ impl SetupApp {
 
         // 9. Optional Windows registry/driver tweaks.
         if self.apply_network_tweaks {
-            let safe_bat = admin_bat.to_string_lossy().replace('\'', "''");
-            let _ = Command::new("powershell")
-                .args(&[
-                    "-NoProfile",
-                    "-Command",
-                    &format!("Start-Process -FilePath '{}' -Verb RunAs", safe_bat),
-                ])
+            // Installer is already elevated (requireAdministrator), so run the batch directly.
+            let _ = Command::new("cmd")
+                .arg("/c")
+                .arg(&admin_bat)
+                .current_dir(&target_dir)
+                .stdin(std::process::Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
+                .status();
         }
 
         // 10. Launch updated WPing.exe.
@@ -1095,12 +1042,14 @@ impl SetupApp {
 }
 
 fn main() -> eframe::Result<()> {
+    ensure_admin_or_exit();
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([560.0, 505.0])
         .with_resizable(false)
         .with_title(format!("WPing v{} Setup & Updater", APP_VERSION));
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/wping_icon.png")) {
-        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(icon);
     }
 
     let native_options = eframe::NativeOptions {
@@ -1112,20 +1061,7 @@ fn main() -> eframe::Result<()> {
         "WPing Setup",
         native_options,
         Box::new(|cc| {
-            if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
-                let mut fonts = egui::FontDefinitions::default();
-                fonts.font_data.insert(
-                    "win_seguisym".to_owned(),
-                    egui::FontData::from_owned(bytes),
-                );
-                if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                    fam.push("win_seguisym".to_owned());
-                }
-                if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-                    fam.push("win_seguisym".to_owned());
-                }
-                cc.egui_ctx.set_fonts(fonts);
-            }
+            configure_egui_context(&cc.egui_ctx, [15, 18, 24], [20, 24, 32]);
             Ok(Box::new(SetupApp::default()))
         }),
     )

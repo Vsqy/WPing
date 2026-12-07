@@ -4,6 +4,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/wping.ico");
+    println!("cargo:rerun-if-changed=assets/wping.manifest");
     println!("cargo:rerun-if-changed=assets/wping.rc");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -16,6 +17,8 @@ fn main() {
 
     let status = Command::new("windres")
         .args([
+            "-I",
+            "assets",
             "assets/wping.rc",
             "-O",
             "coff",

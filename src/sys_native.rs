@@ -1,10 +1,10 @@
+pub use crate::common::CREATE_NO_WINDOW;
+use crate::common::{to_wide_null, wide_eq_ignore_ascii_case};
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::str::FromStr;
 use std::time::Instant;
-
-pub const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryStats {
@@ -198,54 +198,6 @@ extern "system" {
     ) -> i32;
 }
 
-#[link(name = "shell32")]
-extern "system" {
-    fn IsUserAnAdmin() -> i32;
-    fn ShellExecuteW(
-        hwnd: isize,
-        lpOperation: *const u16,
-        lpFile: *const u16,
-        lpParameters: *const u16,
-        lpDirectory: *const u16,
-        nShowCmd: i32,
-    ) -> isize;
-}
-
-// ---------------- ADMIN & ELEVATION ----------------
-
-pub fn is_user_admin() -> bool {
-    unsafe { IsUserAnAdmin() != 0 }
-}
-
-pub fn restart_as_admin() -> bool {
-    if let Ok(exe_path) = std::env::current_exe() {
-        let op: Vec<u16> = "runas\0".encode_utf16().collect();
-        let file: Vec<u16> = exe_path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
-        let dir: Vec<u16> = exe_path
-            .parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-
-        let res = unsafe {
-            ShellExecuteW(
-                0,
-                op.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                if dir.len() > 1 { dir.as_ptr() } else { std::ptr::null() },
-                1, // SW_SHOWNORMAL
-            )
-        };
-        if res > 32 {
-            return true;
-        }
-    }
-    false
-}
-
 // ---------------- NATIVE ICMP PING & PATH MTU ----------------
 
 pub fn resolve_ipv4(host_or_ip: &str) -> Option<Ipv4Addr> {
@@ -286,11 +238,14 @@ impl IcmpProber {
         dont_fragment: bool,
         timeout_ms: u32,
     ) -> Option<f32> {
+        static ICMP_PAYLOAD: [u8; 1500] = [0x61u8; 1500];
+
         let dst = u32::from_ne_bytes(dest_ip.octets());
         let src = source_ip.map(|ip| u32::from_ne_bytes(ip.octets())).unwrap_or(0);
-        let payload = vec![0x61u8; payload_size.clamp(8, 1500)];
-        let reply_size = std::mem::size_of::<IcmpEchoReply>() + payload.len() + 64;
-        let mut reply_buf = vec![0u8; reply_size];
+        let len = payload_size.clamp(8, 1500);
+        let reply_size = std::mem::size_of::<IcmpEchoReply>() + len + 64;
+        let mut reply_buf = [0u8; 1664];
+        debug_assert!(reply_size <= reply_buf.len());
 
         let opt = IpOptionInformation {
             ttl: 128,
@@ -309,11 +264,11 @@ impl IcmpProber {
                 0,
                 src,
                 dst,
-                payload.as_ptr(),
-                payload.len() as u16,
+                ICMP_PAYLOAD.as_ptr(),
+                len as u16,
                 &opt,
                 reply_buf.as_mut_ptr(),
-                reply_buf.len() as u32,
+                reply_size.min(reply_buf.len()) as u32,
                 timeout_ms,
             )
         };
@@ -600,15 +555,15 @@ pub fn clean_ram_and_standby(is_admin: bool, exclude_game_pid: Option<u32>) -> (
             if Process32FirstW(snapshot, &mut entry) != 0 {
                 loop {
                     let pid = entry.th32ProcessID;
-                    if Some(pid) != exclude_game_pid {
-                        let null_pos = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-                        let exe = String::from_utf16_lossy(&entry.szExeFile[..null_pos]).to_lowercase();
-                        if trim_targets.iter().any(|&t| exe == t) {
-                            let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-                            if h != 0 {
-                                SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
-                                CloseHandle(h);
-                            }
+                    if Some(pid) != exclude_game_pid
+                        && trim_targets
+                            .iter()
+                            .any(|&t| wide_eq_ignore_ascii_case(&entry.szExeFile, t))
+                    {
+                        let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                        if h != 0 {
+                            SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
+                            CloseHandle(h);
                         }
                     }
                     if Process32NextW(snapshot, &mut entry) == 0 {
@@ -660,15 +615,8 @@ pub fn scan_for_games(supported_games: &[GameDefinition]) -> Option<DetectedGame
 
         if Process32FirstW(snapshot, &mut entry) != 0 {
             loop {
-                let null_pos = entry
-                    .szExeFile
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(entry.szExeFile.len());
-                let exe_name = String::from_utf16_lossy(&entry.szExeFile[..null_pos]);
-
                 for game in supported_games {
-                    if exe_name.eq_ignore_ascii_case(game.exe) {
+                    if wide_eq_ignore_ascii_case(&entry.szExeFile, game.exe) {
                         let pid = entry.th32ProcessID;
                         CloseHandle(snapshot);
                         return Some(DetectedGame {
@@ -736,20 +684,18 @@ pub fn balance_processes_for_gaming(active_game_pid: Option<u32>) -> Vec<(u32, u
             if Process32FirstW(snapshot, &mut entry) != 0 {
                 loop {
                     let pid = entry.th32ProcessID;
-                    if Some(pid) != active_game_pid {
-                        let null_pos = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-                        let exe = String::from_utf16_lossy(&entry.szExeFile[..null_pos]).to_lowercase();
-                        if bg_hogs.iter().any(|&b| exe == b) {
-                            let h = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, 0, pid);
-                            if h != 0 {
-                                let old = GetPriorityClass(h);
-                                if old == NORMAL_PRIORITY_CLASS {
-                                    if SetPriorityClass(h, BELOW_NORMAL_PRIORITY_CLASS) != 0 {
-                                        adjusted.push((pid, old));
-                                    }
-                                }
-                                CloseHandle(h);
+                    if Some(pid) != active_game_pid
+                        && bg_hogs
+                            .iter()
+                            .any(|&b| wide_eq_ignore_ascii_case(&entry.szExeFile, b))
+                    {
+                        let h = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, 0, pid);
+                        if h != 0 {
+                            let old = GetPriorityClass(h);
+                            if old == NORMAL_PRIORITY_CLASS && SetPriorityClass(h, BELOW_NORMAL_PRIORITY_CLASS) != 0 {
+                                adjusted.push((pid, old));
                             }
+                            CloseHandle(h);
                         }
                     }
                     if Process32NextW(snapshot, &mut entry) == 0 {
@@ -864,13 +810,7 @@ fn find_process_pid_by_exe(exe_name: &str) -> Option<u32> {
         let mut found = None;
         if Process32FirstW(snapshot, &mut entry) != 0 {
             loop {
-                let null_pos = entry
-                    .szExeFile
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(entry.szExeFile.len());
-                let name = String::from_utf16_lossy(&entry.szExeFile[..null_pos]);
-                if name.eq_ignore_ascii_case(exe_name) {
+                if wide_eq_ignore_ascii_case(&entry.szExeFile, exe_name) {
                     found = Some(entry.th32ProcessID);
                     break;
                 }
@@ -993,6 +933,15 @@ pub fn list_power_plans() -> Vec<PowerPlanInfo> {
 
 pub fn get_active_power_plan() -> Option<PowerPlanInfo> {
     list_power_plans().into_iter().find(|p| p.is_active)
+}
+
+/// Zero-spawn registry lookup for active Windows Power Scheme GUID (avoids polling `powercfg.exe`).
+pub fn query_active_power_plan_guid_reg() -> Option<String> {
+    reg_read_sz(
+        HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes",
+        "ActivePowerScheme",
+    )
 }
 
 pub fn activate_power_plan(guid: &str) -> bool {
@@ -1132,6 +1081,36 @@ fn fortnite_config_dir() -> Option<std::path::PathBuf> {
         .map(|v| std::path::PathBuf::from(v).join("FortniteGame").join("Saved"))
 }
 
+/// Bounded reader keeping up to `head_bytes` from the start and `tail_bytes` from the end
+/// so huge FortniteGame.log files never allocate tens of megabytes in memory.
+pub fn read_log_head_and_tail(
+    path: &std::path::Path,
+    head_bytes: usize,
+    tail_bytes: usize,
+) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len <= (head_bytes + tail_bytes) as u64 {
+        let mut buf = Vec::with_capacity(file_len as usize);
+        file.read_to_end(&mut buf)?;
+        return Ok(String::from_utf8_lossy(&buf).into_owned());
+    }
+
+    let mut head_buf = vec![0u8; head_bytes];
+    let n_head = file.read(&mut head_buf)?;
+    file.seek(SeekFrom::End(-(tail_bytes as i64)))?;
+    let mut tail_buf = Vec::with_capacity(tail_bytes);
+    file.read_to_end(&mut tail_buf)?;
+
+    let mut out = String::with_capacity(n_head + tail_buf.len() + 1);
+    out.push_str(&String::from_utf8_lossy(&head_buf[..n_head]));
+    out.push('\n');
+    out.push_str(&String::from_utf8_lossy(&tail_buf));
+    Ok(out)
+}
+
 pub fn inspect_fortnite_state() -> FortniteDiagnostics {
     let mut diag = FortniteDiagnostics::default();
     let Some(saved) = fortnite_config_dir() else {
@@ -1207,10 +1186,9 @@ pub fn inspect_fortnite_state() -> FortniteDiagnostics {
         }
     }
 
-    // Parse FortniteGame.log for real QoS datacenter pings (DE / GB / FR) & last match server IP
+    // Parse FortniteGame.log (bounded head + tail) for real QoS datacenter pings (DE / GB / FR) & last match server IP
     let log_path = saved.join("Logs").join("FortniteGame.log");
-    if let Ok(log_bytes) = std::fs::read(&log_path) {
-        let log_str = String::from_utf8_lossy(&log_bytes);
+    if let Ok(log_str) = read_log_head_and_tail(&log_path, 256 * 1024, 512 * 1024) {
         let mut de_p = String::new();
         let mut gb_p = String::new();
         let mut fr_p = String::new();
@@ -1432,39 +1410,102 @@ pub fn restore_fortnite_config() -> Result<String, String> {
 }
 
 // =========================================================================
-// WINDOWS VISUAL FX & TRANSPARENCY (DWM / GPU OFFLOAD)
+// WINDOWS REGISTRY HELPERS & VISUAL FX (DWM / GPU OFFLOAD)
 // =========================================================================
 
-fn reg_read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn RegOpenKeyExW(
-            hKey: isize,
-            lpSubKey: *const u16,
-            ulOptions: u32,
-            samDesired: u32,
-            phkResult: *mut isize,
-        ) -> i32;
-        fn RegQueryValueExW(
-            hKey: isize,
-            lpValueName: *const u16,
-            lpReserved: *mut u32,
-            lpType: *mut u32,
-            lpData: *mut u8,
-            lpcbData: *mut u32,
-        ) -> i32;
-        fn RegCloseKey(hKey: isize) -> i32;
-    }
+const HKEY_CURRENT_USER: isize = -2147483647i32 as isize;
+const HKEY_LOCAL_MACHINE: isize = -2147483646i32 as isize;
+const KEY_READ_FLAGS: u32 = 0x20019;
+const REG_SZ_TYPE: u32 = 1;
 
-    const HKEY_CURRENT_USER: isize = -2147483647i32 as isize;
-    const KEY_READ: u32 = 0x20019;
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegOpenKeyExW(
+        hKey: isize,
+        lpSubKey: *const u16,
+        ulOptions: u32,
+        samDesired: u32,
+        phkResult: *mut isize,
+    ) -> i32;
+    fn RegQueryValueExW(
+        hKey: isize,
+        lpValueName: *const u16,
+        lpReserved: *mut u32,
+        lpType: *mut u32,
+        lpData: *mut u8,
+        lpcbData: *mut u32,
+    ) -> i32;
+    fn RegCreateKeyExW(
+        hKey: isize,
+        lpSubKey: *const u16,
+        Reserved: u32,
+        lpClass: *mut u16,
+        dwOptions: u32,
+        samDesired: u32,
+        lpSecurityAttributes: *const std::ffi::c_void,
+        phkResult: *mut isize,
+        lpdwDisposition: *mut u32,
+    ) -> i32;
+    fn RegSetValueExW(
+        hKey: isize,
+        lpValueName: *const u16,
+        Reserved: u32,
+        dwType: u32,
+        lpData: *const u8,
+        cbData: u32,
+    ) -> i32;
+    fn RegCloseKey(hKey: isize) -> i32;
+}
 
-    let sub_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
-    let val_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+fn reg_read_sz(root: isize, subkey: &str, value_name: &str) -> Option<String> {
+    let sub_w = to_wide_null(subkey);
+    let val_w = to_wide_null(value_name);
     let mut hkey: isize = 0;
 
     unsafe {
-        if RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+        if RegOpenKeyExW(root, sub_w.as_ptr(), 0, KEY_READ_FLAGS, &mut hkey) != 0 {
+            return None;
+        }
+        let mut kind: u32 = 0;
+        let mut bytes: u32 = 0;
+        let rc_size = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut bytes,
+        );
+        if rc_size != 0 || kind != REG_SZ_TYPE || bytes < 2 {
+            RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+        let rc_val = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            buf.as_mut_ptr() as *mut u8,
+            &mut bytes,
+        );
+        RegCloseKey(hkey);
+        if rc_val != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    }
+}
+
+fn reg_read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
+    let sub_w = to_wide_null(subkey);
+    let val_w = to_wide_null(value_name);
+    let mut hkey: isize = 0;
+
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ_FLAGS, &mut hkey) != 0 {
             return None;
         }
         let mut data: u32 = 0;
@@ -1488,36 +1529,11 @@ fn reg_read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
 }
 
 fn reg_write_hkcu_dword(subkey: &str, value_name: &str, data: u32) -> Result<(), String> {
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn RegCreateKeyExW(
-            hKey: isize,
-            lpSubKey: *const u16,
-            Reserved: u32,
-            lpClass: *mut u16,
-            dwOptions: u32,
-            samDesired: u32,
-            lpSecurityAttributes: *const std::ffi::c_void,
-            phkResult: *mut isize,
-            lpdwDisposition: *mut u32,
-        ) -> i32;
-        fn RegSetValueExW(
-            hKey: isize,
-            lpValueName: *const u16,
-            Reserved: u32,
-            dwType: u32,
-            lpData: *const u8,
-            cbData: u32,
-        ) -> i32;
-        fn RegCloseKey(hKey: isize) -> i32;
-    }
-
-    const HKEY_CURRENT_USER: isize = -2147483647i32 as isize;
     const KEY_WRITE: u32 = 0x20006;
     const REG_DWORD: u32 = 4;
 
-    let sub_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
-    let val_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let sub_w = to_wide_null(subkey);
+    let val_w = to_wide_null(value_name);
     let mut hkey: isize = 0;
 
     unsafe {
@@ -2130,6 +2146,39 @@ mod tests {
         assert!(topo.logical_threads >= topo.physical_cores);
         assert_eq!(topo.physical_only_mask.count_ones(), topo.physical_cores);
         assert_eq!(topo.all_mask.count_ones(), topo.logical_threads);
+    }
+
+    #[test]
+    fn read_log_head_and_tail_bounds_large_files() {
+        let dir = std::env::temp_dir().join("wping_log_bound_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let small_path = dir.join("small.log");
+        std::fs::write(&small_path, b"HEAD_LINE\nTAIL_LINE\n").unwrap();
+        let small = read_log_head_and_tail(&small_path, 64, 64).unwrap();
+        assert!(small.contains("HEAD_LINE"));
+        assert!(small.contains("TAIL_LINE"));
+
+        let big_path = dir.join("big.log");
+        let mut big_data = Vec::new();
+        big_data.extend_from_slice(b"HEADER_MARKER_123\n");
+        big_data.resize(2000, b'X');
+        big_data.extend_from_slice(b"\nFOOTER_MARKER_987\n");
+        std::fs::write(&big_path, &big_data).unwrap();
+
+        let bounded = read_log_head_and_tail(&big_path, 128, 128).unwrap();
+        assert!(bounded.contains("HEADER_MARKER_123"));
+        assert!(bounded.contains("FOOTER_MARKER_987"));
+        assert!(bounded.len() <= 270);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn query_active_power_plan_guid_reg_reads_cleanly() {
+        let guid = query_active_power_plan_guid_reg();
+        assert!(guid.as_deref().map_or(false, |g| g.len() >= 32));
     }
 }
 

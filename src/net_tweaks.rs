@@ -1,4 +1,4 @@
-use crate::sys_native::CREATE_NO_WINDOW;
+use crate::common::{is_user_admin, CREATE_NO_WINDOW};
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -378,16 +378,52 @@ pub fn audit_network_health(adapter_name: &str) -> NetworkHealthReport {
     rep
 }
 
-/// Executes a PowerShell script with Admin rights (directly if already elevated, else via RunAs UAC),
-/// capturing structured lines written to a temp log file.
-pub fn run_elevated_powershell(ps_body: &str, is_admin: bool) -> Vec<String> {
+/// Executes a PowerShell script directly in-memory when elevated, capturing structured log lines
+/// from stdout without writing temporary `.ps1` or log files on disk.
+/// Falls back to UAC RunAs only if the process is unexpectedly non-elevated.
+pub fn run_admin_powershell(ps_body: &str) -> Vec<String> {
+    let wrapped = format!(
+        "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+         function Log($msg) {{ Write-Output $msg }}\r\n\
+         {}\r\n\
+         Write-Output 'DONE_MARKER'\r\n",
+        ps_body
+    );
+
+    if is_user_admin() {
+        let out = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &wrapped,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        if let Ok(o) = out {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let lines: Vec<String> = text
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty() && l != "DONE_MARKER")
+                .collect();
+            if !lines.is_empty() {
+                return lines;
+            }
+        }
+        return vec!["⚠ PowerShell command returned no output.".to_string()];
+    }
+
+    // Fallback path if process is somehow not elevated
     let temp = std::env::temp_dir();
     let script_path = temp.join("wping_task.ps1");
     let log_path = temp.join("wping_task_log.txt");
-
     let _ = fs::remove_file(&log_path);
 
-    let wrapped = format!(
+    let file_wrapped = format!(
         "$ErrorActionPreference = 'SilentlyContinue'\r\n\
          $logFile = '{}'\r\n\
          function Log($msg) {{ Add-Content -Path $logFile -Value $msg -Encoding UTF8 }}\r\n\
@@ -397,38 +433,24 @@ pub fn run_elevated_powershell(ps_body: &str, is_admin: bool) -> Vec<String> {
         ps_body
     );
 
-    if fs::write(&script_path, wrapped.as_bytes()).is_err() {
+    if fs::write(&script_path, file_wrapped.as_bytes()).is_err() {
         return vec!["Error writing temporary PowerShell script.".to_string()];
     }
 
-    if is_admin {
-        let _ = Command::new("powershell")
-            .args(&[
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                &script_path.to_string_lossy(),
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    } else {
-        let sp = sanitize_ps_single_quoted(&script_path.to_string_lossy());
-        let invoke_cmd = format!(
-            "Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"' -Verb RunAs -Wait",
-            sp
-        );
-        let status = Command::new("powershell")
-            .args(&["-NoProfile", "-Command", &invoke_cmd])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-
-        if status.is_err() {
-            return vec!["✖ UAC elevation cancelled or failed.".to_string()];
-        }
-    }
+    let sp = sanitize_ps_single_quoted(&script_path.to_string_lossy());
+    let invoke_cmd = format!(
+        "Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"' -Verb RunAs -Wait",
+        sp
+    );
+    let status = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &invoke_cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
 
     let _ = fs::remove_file(&script_path);
+    if status.is_err() {
+        return vec!["✖ UAC elevation cancelled or failed.".to_string()];
+    }
 
     if let Ok(content) = fs::read_to_string(&log_path) {
         let _ = fs::remove_file(&log_path);
@@ -445,7 +467,7 @@ pub fn run_elevated_powershell(ps_body: &str, is_admin: bool) -> Vec<String> {
     vec!["⚠ UAC prompt was cancelled or no output recorded.".to_string()]
 }
 
-pub fn apply_dns_server(adapter_name: &str, primary: &str, secondary: &str, is_admin: bool) -> Vec<String> {
+pub fn apply_dns_server(adapter_name: &str, primary: &str, secondary: &str) -> Vec<String> {
     let a = sanitize_ps_single_quoted(adapter_name);
     let ps = format!(
         "Set-DnsClientServerAddress -InterfaceAlias '{}' -ServerAddresses ('{}','{}')\r\n\
@@ -453,10 +475,10 @@ pub fn apply_dns_server(adapter_name: &str, primary: &str, secondary: &str, is_a
          Log '✔ DNS updated to {} / {} on {}'\r\n",
         a, primary, secondary, primary, secondary, a
     );
-    run_elevated_powershell(&ps, is_admin)
+    run_admin_powershell(&ps)
 }
 
-pub fn reset_dns_dhcp(adapter_name: &str, is_admin: bool) -> Vec<String> {
+pub fn reset_dns_dhcp(adapter_name: &str) -> Vec<String> {
     let a = sanitize_ps_single_quoted(adapter_name);
     let ps = format!(
         "Set-DnsClientServerAddress -InterfaceAlias '{}' -ResetServerAddresses\r\n\
@@ -464,10 +486,10 @@ pub fn reset_dns_dhcp(adapter_name: &str, is_admin: bool) -> Vec<String> {
          Log '✔ DNS reset to automatic ISP DHCP on {}'\r\n",
         a, a
     );
-    run_elevated_powershell(&ps, is_admin)
+    run_admin_powershell(&ps)
 }
 
-pub fn apply_mtu_to_adapter(adapter_name: &str, mtu: u16, is_admin: bool) -> Vec<String> {
+pub fn apply_mtu_to_adapter(adapter_name: &str, mtu: u16) -> Vec<String> {
     let a = sanitize_ps_single_quoted(adapter_name);
     let safe_name = adapter_name.replace('"', "");
     let ps = format!(
@@ -477,11 +499,11 @@ pub fn apply_mtu_to_adapter(adapter_name: &str, mtu: u16, is_admin: bool) -> Vec
          Log '✔ Disabled Jumbo Frames & set clean MTU={} on {}'\r\n",
         a, a, safe_name, mtu, mtu, a
     );
-    run_elevated_powershell(&ps, is_admin)
+    run_admin_powershell(&ps)
 }
 
 /// Applies outbound Windows Firewall rules blocking ONLY unselected high-ping Valve SDR relays.
-pub fn apply_region_lock(regions: &[ValveRegion], is_admin: bool) -> Vec<String> {
+pub fn apply_region_lock(regions: &[ValveRegion]) -> Vec<String> {
     let mut blocked_ips: Vec<String> = Vec::new();
     let mut kept_names: Vec<String> = Vec::new();
 
@@ -509,16 +531,16 @@ pub fn apply_region_lock(regions: &[ValveRegion], is_admin: bool) -> Vec<String>
         ));
     }
 
-    run_elevated_powershell(&ps, is_admin)
+    run_admin_powershell(&ps)
 }
 
-pub fn clear_region_lock(is_admin: bool) -> Vec<String> {
+pub fn clear_region_lock() -> Vec<String> {
     let ps = "Remove-NetFirewallRule -Group 'WPing_ServerBlock' -ErrorAction SilentlyContinue\r\n\
               Log '🔓 All Game Server Regions unlocked (Firewall rules removed).'\r\n";
-    run_elevated_powershell(ps, is_admin)
+    run_admin_powershell(ps)
 }
 
-pub fn apply_selected_tweaks(opts: &TweakOptions, adapter_name: &str, game_exe: &str, is_admin: bool) -> Vec<String> {
+pub fn apply_selected_tweaks(opts: &TweakOptions, adapter_name: &str, game_exe: &str) -> Vec<String> {
     let a = sanitize_ps_single_quoted(adapter_name);
     let safe_name = adapter_name.replace('"', "");
     let g = sanitize_ps_single_quoted(game_exe);
@@ -542,25 +564,19 @@ pub fn apply_selected_tweaks(opts: &TweakOptions, adapter_name: &str, game_exe: 
             "netsh int tcp set global autotuninglevel=normal | Out-Null\r\n\
              netsh int tcp set global heuristics=disabled | Out-Null\r\n\
              netsh int tcp set global ecncapability=disabled | Out-Null\r\n\
-             netsh int tcp set global timestamps=disabled | Out-Null\r\n\
              netsh int tcp set global rsc=disabled | Out-Null\r\n\
              Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Disabled -PacketCoalescingFilter Disabled -ErrorAction SilentlyContinue\r\n\
              Disable-NetAdapterRsc -Name * -NoRestart -ErrorAction SilentlyContinue\r\n\
              netsh int tcp set supplemental template=custom | Out-Null\r\n\
-             cmd /c \"netsh int tcp set supplemental custom minrto=20 icw=16 congestionprovider=bbr2 enablecwndrestart=disabled delayedacktimeout=10 delayedackfrequency=1 rack=enabled taillossprobe=enabled\" 2>$null | Out-Null\r\n\
-             if ($LASTEXITCODE -ne 0) {\r\n\
-                 cmd /c \"netsh int tcp set supplemental custom minrto=20 icw=16 congestionprovider=ctcp enablecwndrestart=disabled delayedacktimeout=10 delayedackfrequency=1 rack=enabled taillossprobe=enabled\" 2>$null | Out-Null\r\n\
-             }\r\n\
+             cmd /c \"netsh int tcp set supplemental custom minrto=20 icw=16 congestionprovider=ctcp enablecwndrestart=disabled delayedacktimeout=10 delayedackfrequency=1 rack=enabled taillossprobe=enabled\" 2>$null | Out-Null\r\n\
              Set-NetTCPSetting -SettingName InternetCustom -MinRtoMs 20 -DelayedAckTimeoutMs 10 -DelayedAckFrequency 1 -InitialRtoMs 300 -ScalingHeuristics Disabled -EcnCapability Disabled -ErrorAction SilentlyContinue\r\n\
-             Log '✔ Deep TCP Stack: RSC=Disabled, PacketCoalescing=Disabled, DelayedAck=10ms/1, BBR2/CTCP Active'\r\n",
+             Log '✔ Deep TCP Stack: RSC=Disabled, PacketCoalescing=Disabled, DelayedAck=10ms/1, CTCP Active'\r\n",
         );
     }
 
     if opts.tweak_afd_mtu {
         ps.push_str(&format!(
             "reg add 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' /v IgnorePushBitOnReceives /t REG_DWORD /d 0 /f | Out-Null\r\n\
-             reg add 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' /v DynamicSendBufferDisable /t REG_DWORD /d 1 /f | Out-Null\r\n\
-             reg add 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' /v NonBlockingSendSpecialBuffering /t REG_DWORD /d 1 /f | Out-Null\r\n\
              reg add 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' /v FastSendDatagramThreshold /t REG_DWORD /d 16384 /f | Out-Null\r\n\
              reg add 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' /v FastCopyReceiveThreshold /t REG_DWORD /d 16384 /f | Out-Null\r\n\
              reg add 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization' /v DODownloadMode /t REG_DWORD /d 0 /f | Out-Null\r\n\
@@ -693,20 +709,20 @@ pub fn apply_selected_tweaks(opts: &TweakOptions, adapter_name: &str, game_exe: 
         return vec!["No tweaks selected.".to_string()];
     }
 
-    run_elevated_powershell(&ps, is_admin)
+    run_admin_powershell(&ps)
 }
 
 /// Applies EVERYTHING needed to fix hidden ping/network/FPS bottlenecks + switches to Cloudflare 1.1.1.1 if using local router DNS.
-pub fn apply_max_ping_fix(adapter_name: &str, game_exe: &str, fix_dns: bool, is_admin: bool) -> Vec<String> {
-    let mut logs = apply_selected_tweaks(&TweakOptions::default(), adapter_name, game_exe, is_admin);
+pub fn apply_max_ping_fix(adapter_name: &str, game_exe: &str, fix_dns: bool) -> Vec<String> {
+    let mut logs = apply_selected_tweaks(&TweakOptions::default(), adapter_name, game_exe);
     if fix_dns && !adapter_name.is_empty() {
-        let dns_logs = apply_dns_server(adapter_name, "1.1.1.1", "1.0.0.1", is_admin);
+        let dns_logs = apply_dns_server(adapter_name, "1.1.1.1", "1.0.0.1");
         logs.extend(dns_logs);
     }
     logs
 }
 
-pub fn rollback_default_tweaks(adapter_name: &str, game_exe: &str, is_admin: bool) -> Vec<String> {
+pub fn rollback_default_tweaks(adapter_name: &str, game_exe: &str) -> Vec<String> {
     let a = sanitize_ps_single_quoted(adapter_name);
     let g = sanitize_ps_single_quoted(game_exe);
     let ps = format!(
@@ -716,12 +732,16 @@ pub fn rollback_default_tweaks(adapter_name: &str, game_exe: &str, is_admin: boo
              Remove-ItemProperty -Path $iface.PSPath -Name 'TCPNoDelay' -ErrorAction SilentlyContinue\r\n\
              Remove-ItemProperty -Path $iface.PSPath -Name 'TcpDelAckTicks' -ErrorAction SilentlyContinue\r\n\
          }}\r\n\
-         netsh int tcp set global rsc=enabled timestamps=disabled | Out-Null\r\n\
+         netsh int tcp set global rsc=enabled timestamps=enabled | Out-Null\r\n\
          Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Enabled -PacketCoalescingFilter Default -ErrorAction SilentlyContinue\r\n\
          Enable-NetAdapterRsc -Name * -NoRestart -ErrorAction SilentlyContinue\r\n\
          netsh int tcp set supplemental template=internet | Out-Null\r\n\
-         Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' -Name 'IgnorePushBitOnReceives' -ErrorAction SilentlyContinue\r\n\
-         Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' -Name 'DynamicSendBufferDisable' -ErrorAction SilentlyContinue\r\n\
+         foreach ($afdKey in @('IgnorePushBitOnReceives','DynamicSendBufferDisable','NonBlockingSendSpecialBuffering','FastSendDatagramThreshold','FastCopyReceiveThreshold')) {{\r\n\
+             Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' -Name $afdKey -ErrorAction SilentlyContinue\r\n\
+         }}\r\n\
+         reg delete 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' /v MaxUserPort /f 2>$null | Out-Null\r\n\
+         reg delete 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' /v TcpTimedWaitDelay /f 2>$null | Out-Null\r\n\
+         reg delete 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters' /v NegativeCacheTime /f 2>$null | Out-Null\r\n\
          reg add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile' /v NetworkThrottlingIndex /t REG_DWORD /d 10 /f | Out-Null\r\n\
          reg add 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile' /v SystemResponsiveness /t REG_DWORD /d 20 /f | Out-Null\r\n\
          reg delete 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Psched' /v NonBestEffortLimit /f 2>$null | Out-Null\r\n\
@@ -747,8 +767,9 @@ pub fn rollback_default_tweaks(adapter_name: &str, game_exe: &str, is_admin: boo
          reg add 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\PriorityControl' /v Win32PrioritySeparation /t REG_DWORD /d 2 /f | Out-Null\r\n\
          reg delete 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel' /v GlobalTimerResolutionRequests /f 2>$null | Out-Null\r\n\
          if ('{}' -ne '') {{ reg delete 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\{}\\PerfOptions' /f 2>$null | Out-Null }}\r\n\
+         ipconfig /flushdns | Out-Null\r\n\
          Log '↩ All Windows Network, TCP, AFD, NIC, QoS, DNS, GameDVR & Kernel settings restored.'\r\n",
         a, a, a, g, g
     );
-    run_elevated_powershell(&ps, is_admin)
+    run_admin_powershell(&ps)
 }

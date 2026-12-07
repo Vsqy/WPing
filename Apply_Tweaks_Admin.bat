@@ -27,7 +27,7 @@ if '%errorlevel%' NEQ '0' (
 :--------------------------------------
 
 echo ========================================================
-echo   WPing v2.1 - Max Ping, TCP BBR2/CTCP, NIC ^& FPS Fix
+echo   WPing v2.3.0 - Max Ping, CTCP, NIC ^& FPS Fix
 echo   Created by Vsqy
 echo ========================================================
 echo.
@@ -66,8 +66,6 @@ foreach ($iface in $interfaces) {
 "
 reg add "HKLM\SOFTWARE\Microsoft\MSMQ\Parameters" /v TCPNoDelay /t REG_DWORD /d 1 /f >nul
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\AFD\Parameters" /v IgnorePushBitOnReceives /t REG_DWORD /d 0 /f >nul
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\AFD\Parameters" /v DynamicSendBufferDisable /t REG_DWORD /d 1 /f >nul
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\AFD\Parameters" /v NonBlockingSendSpecialBuffering /t REG_DWORD /d 1 /f >nul
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\AFD\Parameters" /v FastSendDatagramThreshold /t REG_DWORD /d 16384 /f >nul
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\AFD\Parameters" /v FastCopyReceiveThreshold /t REG_DWORD /d 16384 /f >nul
 
@@ -77,10 +75,9 @@ netsh int tcp set global rss=enabled >nul
 netsh int tcp set global rsc=disabled >nul
 netsh int tcp set global heuristics=disabled >nul
 netsh int tcp set global ecncapability=disabled >nul
-netsh int tcp set global timestamps=disabled >nul
 netsh int ip set global taskoffload=enabled >nul
 netsh int tcp set supplemental template=custom >nul
-netsh int tcp set supplemental custom minrto=20 icw=16 congestionprovider=bbr2 enablecwndrestart=disabled delayedacktimeout=10 delayedackfrequency=1 rack=enabled taillossprobe=enabled >nul 2>&1 || netsh int tcp set supplemental custom minrto=20 icw=16 congestionprovider=ctcp enablecwndrestart=disabled delayedacktimeout=10 delayedackfrequency=1 rack=enabled taillossprobe=enabled >nul 2>&1
+netsh int tcp set supplemental custom minrto=20 icw=16 congestionprovider=ctcp enablecwndrestart=disabled delayedacktimeout=10 delayedackfrequency=1 rack=enabled taillossprobe=enabled >nul 2>&1
 powershell -NoProfile -Command "
 Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Disabled -PacketCoalescingFilter Disabled -ErrorAction SilentlyContinue;
 Disable-NetAdapterRsc -Name * -NoRestart -ErrorAction SilentlyContinue;
